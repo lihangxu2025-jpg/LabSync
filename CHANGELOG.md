@@ -1,13 +1,19 @@
 # Changelog
 
+Commit times are shown in Eastern Time, with the newest entries first.
+
+## 2026-11-11
+
+- **14:10:46 (Jinxi Hu)** Added the English project changelog.
+
 ## 2026-11-10
 
-- Added the team implementation guide covering the browser-to-database request flow, scaffold files, development commands, and verification results. Added an index for internal documentation. [Implementation guide](docs/internal/scaffold-implementation.zh-CN.md)
-- Added English and Chinese comments to the scaffold source and configuration, including function documentation, API request handling, and database setup.
-- Added the Next.js frontend and Express backend as npm workspaces. Added PostgreSQL development configuration, a Prisma migration, and a repeatable seed. The home page loads the seeded project from Express through a Next.js API rewrite. [Development setup](README.md#run-the-development-scaffold)
-- Organized public and internal documentation. Added an English technology stack for external readers and a Chinese version for the team. [Public documentation](docs/README.md)
-- Added the internal implementation plan for adapting CourseHub and developing meeting coordination.
+- **22:24:03 (Jinxi Hu)** Added the team implementation guide covering the browser-to-database request flow, scaffold files, development commands, and verification results. Added an index for internal documentation. [Implementation guide](docs/internal/scaffold-implementation.zh-CN.md)
+- **22:22:40 (Jinxi Hu)** Added English and Chinese comments to the scaffold source and configuration, including function documentation, API request handling, and database setup.
+- **22:16:18 (Jinxi Hu)** Added the Next.js frontend and Express backend as npm workspaces. Added PostgreSQL development configuration, a Prisma migration, and a repeatable seed. The home page loads the seeded project from Express through a Next.js API rewrite. [Development setup](README.md#run-the-development-scaffold)
+- **21:56:51 (Jinxi Hu)** Organized public and internal documentation. Added an English technology stack for external readers and a Chinese version for the team. [Public documentation](docs/README.md)
+- **01:06:02 (Jinxi Hu)** Added the internal implementation plan for adapting CourseHub and developing meeting coordination.
 
 ## 2026-11-09
 
-- Added the LabSync project proposal with the planned features, architecture, milestones, and team responsibilities. [Project proposal](docs/public/LabSync_Project_Proposal.md)
+- **12:34:10 (Jinxi Hu)** Added the team project proposal to the repository. It describes the planned features, architecture, milestones, and team responsibilities. [Project proposal](docs/public/LabSync_Project_Proposal.md)
