@@ -1,7 +1,9 @@
-/* Load Tailwind's base styles and the utilities used by the application. */
+/* Load Tailwind's base styles and the utilities used by the application.
+   加载 Tailwind 基础样式和应用使用的工具类。 */
 @import "tailwindcss";
 
-/* Define the semantic color tokens consumed by the shared shadcn/ui Card. */
+/* Define the semantic color tokens consumed by the shared shadcn/ui Card.
+   定义共用 shadcn/ui Card 组件使用的语义颜色变量。 */
 @theme {
   --color-card: #ffffff;
   --color-card-foreground: #0f172a;

@@ -1,5 +1,6 @@
 services:
   # Provide a persistent PostgreSQL instance with local development credentials.
+  # 使用本地开发凭据启动持久化的 PostgreSQL 实例。
   db:
     image: postgres:18
     environment:
@@ -7,12 +8,15 @@ services:
       POSTGRES_USER: labsync
       POSTGRES_PASSWORD: labsync
     # Match the loopback database address in backend/.env.example.
+    # 与 backend/.env.example 中的本机回环数据库地址保持一致。
     ports:
       - "127.0.0.1:5432:5432"
     # PostgreSQL 18 stores its versioned data directory below this mount point.
+    # PostgreSQL 18 在此挂载点下保存按版本组织的数据目录。
     volumes:
       - postgres-data:/var/lib/postgresql
     # Let docker compose up --wait finish when PostgreSQL accepts connections.
+    # PostgreSQL 接受连接后，docker compose up --wait 才完成等待。
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U labsync -d labsync"]
       interval: 5s
