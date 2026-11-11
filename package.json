@@ -1,0 +1,16 @@
+{
+  "name": "labsync",
+  "private": true,
+  "workspaces": ["frontend", "backend"],
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0"
+  },
+  "scripts": {
+    "dev:frontend": "npm run dev --workspace=frontend",
+    "dev:backend": "npm run dev --workspace=backend",
+    "db:generate": "npm run db:generate --workspace=backend",
+    "db:migrate": "npm run db:migrate --workspace=backend",
+    "db:seed": "npm run db:seed --workspace=backend",
+    "build": "npm run build --workspaces"
+  }
+}

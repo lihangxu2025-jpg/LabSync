@@ -147,3 +147,7 @@ vite.config.ts.timestamp-*
 
 # Turbo Repo
 .turbo
+
+# LabSync generated files
+/frontend/next-env.d.ts
+/backend/src/generated/prisma/

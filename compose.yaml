@@ -1,0 +1,23 @@
+services:
+  # Provide a persistent PostgreSQL instance with local development credentials.
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: labsync
+      POSTGRES_USER: labsync
+      POSTGRES_PASSWORD: labsync
+    # Match the loopback database address in backend/.env.example.
+    ports:
+      - "127.0.0.1:5432:5432"
+    # PostgreSQL 18 stores its versioned data directory below this mount point.
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    # Let docker compose up --wait finish when PostgreSQL accepts connections.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U labsync -d labsync"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres-data:

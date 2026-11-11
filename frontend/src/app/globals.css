@@ -1,0 +1,8 @@
+/* Load Tailwind's base styles and the utilities used by the application. */
+@import "tailwindcss";
+
+/* Define the semantic color tokens consumed by the shared shadcn/ui Card. */
+@theme {
+  --color-card: #ffffff;
+  --color-card-foreground: #0f172a;
+}
