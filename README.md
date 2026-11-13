@@ -20,6 +20,8 @@ npm run db:migrate
 npm run db:seed
 ```
 
+If another PostgreSQL instance is already using port 5432, set `LABSYNC_DB_PORT=55432` in the repository root `.env` and change the port in `backend/.env`'s `DATABASE_URL` to match. Run `docker compose up -d --wait db` again before applying migrations or running the seed.
+
 Start the API and frontend in separate terminals.
 
 ```sh

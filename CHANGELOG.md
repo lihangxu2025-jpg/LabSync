@@ -2,6 +2,10 @@
 
 Commit times are shown in Eastern Time, with the newest entries first.
 
+## 2026-11-13
+
+- **13:27:28 (Jinxi Hu)** Made the Docker Compose host port for PostgreSQL configurable through `LABSYNC_DB_PORT`. When another instance is using port 5432, developers can use port 55432 and point Prisma to the LabSync database. Verified the migration, seed, and project query through Express and Next.js on the alternate port. [Development setup](README.md#run-the-development-scaffold)
+
 ## 2026-11-11
 
 - **14:10:46 (Jinxi Hu)** Added the English project changelog.

@@ -10,7 +10,7 @@ services:
     # Match the loopback database address in backend/.env.example.
     # 与 backend/.env.example 中的本机回环数据库地址保持一致。
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${LABSYNC_DB_PORT:-5432}:5432"
     # PostgreSQL 18 stores its versioned data directory below this mount point.
     # PostgreSQL 18 在此挂载点下保存按版本组织的数据目录。
     volumes:
