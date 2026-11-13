@@ -6,6 +6,7 @@
     "node": "^22.12.0 || ^24.0.0"
   },
   "scripts": {
+    "setup": "node scripts/setup-env.mjs && npm run db:generate && npm run db:migrate && npm run db:seed",
     "dev:frontend": "npm run dev --workspace=frontend",
     "dev:backend": "npm run dev --workspace=backend",
     "db:generate": "npm run db:generate --workspace=backend",

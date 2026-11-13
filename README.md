@@ -6,21 +6,22 @@ See the [project documentation](docs/README.md) for the proposal and technology 
 
 ## Run the Development Scaffold
 
-Use Node.js 22.12 or later in the 22 series, or Node.js 24, with npm. The repository contains a Next.js frontend in `frontend/` and an Express API in `backend/`. Docker Compose can start a local PostgreSQL 18 instance. If you already have PostgreSQL, create a dedicated `labsync` database and point `DATABASE_URL` in `backend/.env` to it.
+Use Node.js 22.12 or later in the 22 series, or Node.js 24, with npm. The repository contains a Next.js frontend in `frontend/` and an Express API in `backend/`.
 
-From the repository root in Bash or PowerShell, install dependencies and set up the database.
+Start the PostgreSQL container from the repository root. If port 5432 is in use, set `LABSYNC_DB_PORT=55432` in the root `.env` before starting the container.
+
+```sh
+docker compose up -d --wait db
+```
+
+For first-time setup, install dependencies and run the initialization command.
 
 ```sh
 npm ci
-cp backend/.env.example backend/.env
-cp frontend/.env.example frontend/.env.local
-docker compose up -d --wait db
-npm run db:generate
-npm run db:migrate
-npm run db:seed
+npm run setup
 ```
 
-If another PostgreSQL instance is already using port 5432, set `LABSYNC_DB_PORT=55432` in the repository root `.env` and change the port in `backend/.env`'s `DATABASE_URL` to match. Run `docker compose up -d --wait db` again before applying migrations or running the seed.
+Setup creates missing environment files, generates Prisma Client, applies migrations, and seeds the demo project. A new `backend/.env` uses `LABSYNC_DB_PORT` when configured. If you change the Compose port after setup, update the port in the existing `backend/.env` as well. To use your own PostgreSQL instance, create a dedicated `labsync` database and configure `DATABASE_URL` in `backend/.env` before running setup.
 
 Start the API and frontend in separate terminals.
 
@@ -34,4 +35,6 @@ npm run dev:frontend
 
 Open [http://localhost:3000](http://localhost:3000). The page requests `/api/demo/project`, which Next.js forwards to Express. Express reads the seeded `labsync-demo` project from PostgreSQL, and the page displays **LabSync Demo Project**. To inspect the JSON response directly, open the [Express endpoint](http://127.0.0.1:4000/api/demo/project).
 
-Run `npm run build` to build both workspaces. If the API port changes, update `BACKEND_URL` in `frontend/.env.local` before running the frontend.
+For daily development, start PostgreSQL and run the two application commands in separate terminals. Run `npm run db:migrate` when new migrations are available. Run `npm run build` to build both workspaces. If the API port changes, update `BACKEND_URL` in `frontend/.env.local` before running the frontend.
+
+Press `Ctrl+C` in each application terminal to stop its server. Stop the database separately with `docker compose stop db` to retain its data for the next run.

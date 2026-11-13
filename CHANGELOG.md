@@ -4,6 +4,7 @@ Commit times are shown in Eastern Time, with the newest entries first.
 
 ## 2026-11-13
 
+- **13:47:10 (Jinxi Hu)** Added `npm run setup` to create missing environment files, generate Prisma Client, apply migrations, and seed the demo project. Updated the README with separate Docker, frontend, and backend commands. Verified setup on a fresh database, repeatable seeding, and the project query through Express and Next.js. [Development setup](README.md#run-the-development-scaffold)
 - **13:27:28 (Jinxi Hu)** Made the Docker Compose host port for PostgreSQL configurable through `LABSYNC_DB_PORT`. When another instance is using port 5432, developers can use port 55432 and point Prisma to the LabSync database. Verified the migration, seed, and project query through Express and Next.js on the alternate port. [Development setup](README.md#run-the-development-scaffold)
 
 ## 2026-11-11
