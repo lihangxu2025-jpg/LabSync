@@ -34,16 +34,35 @@ flowchart LR
 
 ## 数据结构
 
-### 持久化数据
+### 小组与记录归属
 
-| 记录 | 主要字段 | 用途 |
+一个 `Project` 对应一个小组，`projectId` 确定周历的共享范围。`ProjectMember` 记录用户加入了哪些项目，同一个用户可以加入多个小组。
+
+- **个人空闲时间归属小组中的成员。** 每位成员在每个小组单独填写，按周保存。本人可以填写和修改自己的区间，同组成员可以查看。同一个人在两个小组的提交各自保存和更新。
+- **拟议会议时段归属小组。** `projectId` 记录所属小组，`createdBy` 记录提交者。提交时校验提交者是该项目成员。保存后，该小组的成员都能在周历上看到时段和提交者。
+
+### 数据库表与约束
+
+| 表 | 主要字段 | 主键、外键与用途 |
 | --- | --- | --- |
-| 项目成员 | `projectId`、`userId`、显示名 | 周历成员名单与访问权限使用项目成员关系。 |
-| 空闲提交 | `id`、`projectId`、`userId`、`weekStart`、`updatedAt` | 每位成员在同一项目和周次只有一份提交。无记录表示未填写，有记录且区间为空表示已填写但无空闲。 |
-| 空闲区间 | `submissionId`、`startsAt`、`endsAt` | 一份提交可包含多个区间。保存时合并同一成员相邻或重叠的区间。 |
-| 拟议会议 | `id`、`projectId`、`createdBy`、`startsAt`、`endsAt`、`createdAt` | 每次提交保存一条项目内共享的时段。提出者从当前登录会话取得。 |
+| `Project` 项目 | `id`、`name` | `id` 为主键。复用项目表表示小组。 |
+| `User` 用户 | `id`、显示名 | `id` 为主键。提供成员与会议提交者的身份。 |
+| `ProjectMember` 项目成员 | `projectId`、`userId` | 两个字段分别引用 `Project.id` 和 `User.id`，共同作为主键。 |
+| `AvailabilitySubmission` 空闲提交 | `id`、`projectId`、`userId`、`weekStart`、`updatedAt` | `id` 为主键。`(projectId, userId)` 共同引用 `ProjectMember`，`(projectId, weekStart, userId)` 唯一。无记录表示未填写，有记录且区间为空表示已填写但无空闲。 |
+| `AvailabilityInterval` 空闲区间 | `submissionId`、`startsAt`、`endsAt` | `submissionId` 引用 `AvailabilitySubmission.id`，与 `startsAt` 共同作为主键。区间通过对应的空闲提交确定小组、用户和周次。保存时合并同一份提交中相邻或重叠的区间。 |
+| `MeetingSlot` 拟议会议 | `id`、`projectId`、`createdBy`、`startsAt`、`endsAt`、`createdAt` | `id` 为主键。`projectId` 引用 `Project.id`，`createdBy` 引用 `User.id`。每次提交保存一条共享时段。 |
 
-周次用项目显示时区下的周一日期 `weekStart`（`YYYY-MM-DD`）标识，首版沿用 `America/Toronto`。API 以 UTC ISO 8601 时间戳交换起止时间，区间包含开始时刻、截止于结束时刻。周历请求按当地周一零点至下周一零点取数，与这一周相交的时间块在对应日期内绘制。首版建议以半小时为选取单位，周边界按时区换算，以覆盖夏令时变化。
+```mermaid
+erDiagram
+    PROJECT ||--o{ PROJECT_MEMBER : "包含"
+    USER ||--o{ PROJECT_MEMBER : "加入"
+    PROJECT_MEMBER ||--o{ AVAILABILITY_SUBMISSION : "按周填写"
+    AVAILABILITY_SUBMISSION ||--o{ AVAILABILITY_INTERVAL : "包含"
+    PROJECT ||--o{ MEETING_SLOT : "共享"
+    USER ||--o{ MEETING_SLOT : "提交"
+```
+
+数据库将 `weekStart` 存为 `DATE`，表示项目显示时区下的周一日期，首版沿用 `America/Toronto`。`startsAt` 和 `endsAt` 存为 `timestamptz`，并约束开始早于结束。API 以 UTC ISO 8601 时间戳交换起止时间，区间包含开始时刻、截止于结束时刻。读取周历时，空闲时间按 `projectId` 和 `weekStart` 查询，拟议会议按 `projectId` 和时间是否与当前周相交查询。周界从当地周一零点算至下周一零点，以覆盖夏令时变化。首版建议以半小时为选取单位。
 
 ### 周历响应
 
@@ -59,7 +78,7 @@ flowchart LR
 
 ## 前后端接口
 
-浏览器通过同源 REST API 读写。Express 根据会话验证项目成员身份，从会话读取当前用户，校验周次及区间并写入数据库。
+浏览器通过同源 REST API 读写。Express 用路径里的 `projectId` 和会话里的用户 ID 校验 `ProjectMember`。保存空闲时用这两个字段和 `weekStart` 定位本人的提交。保存拟议会议时用路径里的 `projectId` 确定小组，用会话里的用户 ID 填写 `createdBy`。
 
 | 接口 | 前端发送 | 后端返回或行为 |
 | --- | --- | --- |
@@ -79,5 +98,6 @@ flowchart LR
 ## 开发顺序与验收
 
 1. **填写和叠加。** A、B 保存不同的空闲区间。两人的记录都出现在同一周历上，刷新后仍在。空提交能与未填写区分。
-2. **筛选与共享会议时段。** 用三人示例验证全员重叠、人数门槛和指定成员条件。A 选择并提交一段会议时间；B 打开同一项目的同一周，可以看到相同的时段和提出者。
+2. **筛选与共享会议时段。** 用三人示例验证全员重叠、人数门槛和指定成员条件。A 选择并提交一段会议时间，同组成员 B 打开同一周，可以看到相同的时段和提出者。
 3. **实时同步。** A、B 同时打开同一周，A 修改空闲或提交会议后，B 的周历自动更新。B 在断线期间错过的变更，重连后能读取到。
+4. **小组隔离。** A 在两个小组的同一周分别提交不同的空闲区间，切换小组后各自显示对应记录。A 在第一个小组提交拟议会议后，该时段只出现在第一个小组的周历上。
