@@ -1,6 +1,9 @@
+import { toNodeHandler } from "better-auth/node";
 import express from "express";
+import { auth } from "./auth.js";
 import { prisma } from "./db.js";
 import { DEMO_PROJECT_SLUG } from "./demo-project.js";
+import { listProjectMembers, requireProjectMember } from "./project-access.js";
 
 // Configure Express after the database module has loaded environment values.
 // 数据库模块加载环境变量后，配置 Express 应用。
@@ -8,6 +11,22 @@ const app = express();
 const port = Number(process.env.PORT ?? 4000);
 
 app.disable("x-powered-by");
+
+// Mount Better Auth on the wildcard route before any middleware that consumes request bodies.
+// 在读取请求体的中间件之前挂载 Better Auth 通配路由。
+if (auth) {
+  app.all("/api/auth/*splat", toNodeHandler(auth));
+} else {
+  // Return a setup error for auth requests while serving the rest of the application.
+  // 认证请求返回配置错误，其余应用接口继续提供服务。
+  app.all("/api/auth/*splat", (_request, response) => {
+    response.status(503).json({ error: "Authentication is not configured." });
+  });
+}
+
+// Authorize project membership before querying the member list.
+// 先验证项目成员资格，再查询成员名单。
+app.get("/api/projects/:projectId/members", requireProjectMember, listProjectMembers);
 
 /**
  * Read the seeded project for the frontend connectivity check.

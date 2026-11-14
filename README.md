@@ -38,3 +38,9 @@ Open [http://localhost:3000](http://localhost:3000). The page requests `/api/dem
 For daily development, start PostgreSQL and run the two application commands in separate terminals. Run `npm run db:migrate` when new migrations are available. Run `npm run build` to build both workspaces. If the API port changes, update `BACKEND_URL` in `frontend/.env.local` before running the frontend.
 
 Press `Ctrl+C` in each application terminal to stop its server. Stop the database separately with `docker compose stop db` to retain its data for the next run.
+
+### Project Member API
+
+To enable session authentication, generate a local secret with `node -p "require('node:crypto').randomBytes(32).toString('base64url')"` and set it as `BETTER_AUTH_SECRET` in `backend/.env`. `BETTER_AUTH_URL` defaults to `http://localhost:3000`. Set it to the browser-facing origin if you use a different host or port. Apply the migrations before starting the API.
+
+The same-origin `/api/auth/sign-up/email` and `/api/auth/sign-in/email` endpoints issue a session cookie. `GET /api/projects/:projectId/members` requires that cookie and a matching `ProjectMember` record. For local testing, add membership records in the development database for the registered test users.
