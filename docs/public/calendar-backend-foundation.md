@@ -4,9 +4,11 @@ Phase one establishes the database and project authorization for the LabSync cal
 
 ## Sessions and project access
 
-Next.js forwards same-origin `/api` requests to Express. `POST /api/auth/sign-up/email` and `POST /api/auth/sign-in/email` issue a Better Auth session cookie. For manual testing, configure `BETTER_AUTH_SECRET` and use the frontend origin for `BETTER_AUTH_URL`. After registering test users, add their memberships in the local development database. [Local setup](../../README.md#project-member-api)
+LabSync adapts CourseHub's email and password authentication approach, which uses Better Auth and Prisma. LabSync integrates Better Auth into its own Express backend and stores accounts and sessions in its own PostgreSQL database. Existing CourseHub accounts and sessions remain in CourseHub. [Project proposal](LabSync_Project_Proposal.md) · [LabSync authentication configuration](../../backend/src/auth.ts)
 
-`GET /api/projects/:projectId/members` checks the session and looks up `ProjectMember` using the project ID from the path and the user ID from the session. On success, the response contains `members`, an array of objects with `userId` and `name`. The response uses `Cache-Control: no-store`. [Project authorization source](../../backend/src/project-access.ts)
+LabSync uses session cookies on the same origin. Next.js forwards `/api` requests to Express. `POST /api/auth/sign-up/email` and `POST /api/auth/sign-in/email` issue a session cookie, which the browser sends with subsequent requests so Express can identify the user. For manual testing, configure `BETTER_AUTH_SECRET` and use the frontend origin for `BETTER_AUTH_URL`. After registering test users, add their memberships in the local development database. [Next.js rewrite configuration](../../frontend/next.config.ts) · [Local setup](../../README.md#project-member-api)
+
+LabSync adds project membership authorization. A session identifies the user, and access to a project requires a matching `ProjectMember` record. `GET /api/projects/:projectId/members` checks that record using the project ID from the path and `User.id` from the validated session. On success, the middleware stores both IDs in `response.locals.projectAccess` for later calendar routes to reuse. The endpoint returns `members`, an array of objects with `userId` and `name`, and sets `Cache-Control: no-store`. [Project authorization source](../../backend/src/project-access.ts)
 
 | HTTP status | Meaning |
 | --- | --- |

@@ -4,9 +4,11 @@
 
 ## 会话和项目成员接口
 
-浏览器以同源方式调用 `/api`，由 Next.js 转发给 Express。`POST /api/auth/sign-up/email` 和 `POST /api/auth/sign-in/email` 签发会话 Cookie。手动联调时，在 `backend/.env` 配置本地生成的 `BETTER_AUTH_SECRET`。`BETTER_AUTH_URL` 默认是 `http://localhost:3000`，改动前端访问地址时同步设置。先应用数据库迁移，再注册测试用户并在开发库中添加对应的 `ProjectMember` 记录。 [本地运行说明](../../README.md#project-member-api)
+LabSync 沿用了 CourseHub 基于 Better Auth 和 Prisma 的邮箱密码认证方案，并在自己的 Express 后端接入 Better Auth。第一阶段的注册和登录使用 LabSync 自己的 PostgreSQL 数据库，CourseHub 的既有账号和会话留在原系统。 [项目提案](../public/LabSync_Project_Proposal.md) · [LabSync 认证配置](../../backend/src/auth.ts)
 
-`GET /api/projects/:projectId/members` 用路径中的 `projectId` 和已验证会话中的 `User.id` 查询成员关系。校验成功后，中间件把两项 ID 写入 `response.locals.projectAccess`，供后续周历路由复用。成员接口返回 `members` 数组，每项包含 `userId` 和 `name`，响应设置 `Cache-Control: no-store`。 [项目成员授权](../../backend/src/project-access.ts)
+LabSync 使用同源 Cookie 会话。浏览器调用 `/api`，由 Next.js 转发给 Express。`POST /api/auth/sign-up/email` 和 `POST /api/auth/sign-in/email` 签发会话 Cookie，后续请求携带该 Cookie 供后端识别用户。手动联调时，在 `backend/.env` 配置本地生成的 `BETTER_AUTH_SECRET`。`BETTER_AUTH_URL` 默认是 `http://localhost:3000`，改动前端访问地址时同步设置。先应用数据库迁移，再注册测试用户并在开发库中添加对应的 `ProjectMember` 记录。 [Next.js 转发配置](../../frontend/next.config.ts) · [本地运行说明](../../README.md#project-member-api)
+
+LabSync 新增项目成员授权。注册和登录建立用户身份，访问指定项目还需要对应的 `ProjectMember` 记录。`GET /api/projects/:projectId/members` 用路径中的 `projectId` 和已验证会话中的 `User.id` 查询成员关系。校验成功后，中间件把两项 ID 写入 `response.locals.projectAccess`，供后续周历路由复用。成员接口返回 `members` 数组，每项包含 `userId` 和 `name`，响应设置 `Cache-Control: no-store`。 [项目成员授权](../../backend/src/project-access.ts)
 
 | HTTP 状态 | 含义 |
 | --- | --- |
