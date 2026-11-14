@@ -2,7 +2,7 @@
 
 A full-stack laboratory management platform for ECE1724.
 
-See the [project documentation](docs/README.md) for the proposal and technology stack.
+See the [project documentation](docs/README.md) for the proposal, technology stack, and backend implementation notes.
 
 ## Run the Development Scaffold
 
@@ -51,4 +51,4 @@ Start PostgreSQL with `docker compose up -d --wait db`, install dependencies wit
 
 By default, the suite connects to the Compose instance's `postgres` maintenance database on port 5432. For another instance or port, set `TEST_DATABASE_URL` to a maintenance database URL for a role with `CREATEDB` permission. With the standard Compose credentials, you can also set `LABSYNC_DB_PORT` in the command environment. The suite creates and drops its own databases for the fresh install and upgrade scenarios.
 
-The tests cover migrations, same-origin session cookies, project member authorization, and the database constraints for availability and proposed meeting times.
+The tests cover migrations, same-origin session cookies, project member authorization, and the database constraints for availability and proposed meeting times. [Calendar backend foundation](docs/public/calendar-backend-foundation.md)
