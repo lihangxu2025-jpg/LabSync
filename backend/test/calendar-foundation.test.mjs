@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { execFile, fork } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { parseEnv, promisify } from "node:util";
 import pg from "pg";
 
 const backendDir = fileURLToPath(new URL("../", import.meta.url));
@@ -162,9 +163,14 @@ async function assertMembers(origin, projectId, cookie, status, expectedMembers)
 }
 
 test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
+  // Match the Compose port from the shell or repository .env, as setup-env does.
+  // 和 setup-env 一样，从命令环境或仓库根目录的 .env 获取 Compose 端口。
+  const composeEnvPath = resolve(backendDir, "../.env");
+  const composeEnv = existsSync(composeEnvPath) ? parseEnv(await readFile(composeEnvPath, "utf8")) : {};
+  const port = (process.env.LABSYNC_DB_PORT ?? composeEnv.LABSYNC_DB_PORT) || "5432";
+
   // Connect to the maintenance database only to provision isolated test databases.
   // 维护库连接仅用于创建和清理独立测试库。
-  const port = process.env.LABSYNC_DB_PORT || "5432";
   const maintenanceUrl = process.env.TEST_DATABASE_URL ?? `postgresql://labsync:labsync@127.0.0.1:${port}/postgres`;
   const admin = new pg.Client({ connectionString: maintenanceUrl, connectionTimeoutMillis: 5_000 });
   try {

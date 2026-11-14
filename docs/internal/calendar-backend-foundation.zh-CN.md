@@ -36,6 +36,6 @@ npm ci
 npm test
 ```
 
-测试默认连接 Compose 中 `127.0.0.1:5432` 的 `postgres` 维护库。使用其他实例时，在命令环境设置 `TEST_DATABASE_URL`，连接角色需要 `CREATEDB` 权限。沿用 Compose 默认账号、只改端口时，也可以在命令环境设置 `LABSYNC_DB_PORT`。测试会生成自己的会话密钥，为空库安装和已有骨架升级分别创建独立数据库，以临时回环端口启动 Express 和 Next.js，并在结束时清理测试库与临时目录。 [英文运行说明](../../README.md#backend-integration-tests)
+测试连接 Compose 的 `postgres` 维护库，端口优先取命令环境中的 `LABSYNC_DB_PORT`，其次取仓库根目录 `.env` 中的同名变量，默认使用 `5432`。使用其他实例时，在命令环境设置 `TEST_DATABASE_URL` 覆盖连接，连接角色需要 `CREATEDB` 权限。测试会生成自己的会话密钥，为空库安装和已有骨架升级分别创建独立数据库，以临时回环端口启动 Express 和 Next.js，并在结束时清理测试库与临时目录。 [英文运行说明](../../README.md#backend-integration-tests)
 
 自动化验收会验证空库迁移、保留已有示例项目的升级及迁移重跑。接口测试通过 Next.js 转发完成真实注册与登录，检查两个小组的成员名单隔离及缺失或过期的会话。数据库测试验证同一人的跨组独立提交、同组每周唯一性、成员外键和无效区间约束。 [第一阶段集成测试](../../backend/test/calendar-foundation.test.mjs)

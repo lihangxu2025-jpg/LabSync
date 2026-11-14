@@ -49,6 +49,6 @@ The same-origin `/api/auth/sign-up/email` and `/api/auth/sign-in/email` endpoint
 
 Start PostgreSQL with `docker compose up -d --wait db`, install dependencies with `npm ci`, and run `npm test` from the repository root. The suite builds the backend and starts Express and Next.js on temporary loopback ports.
 
-By default, the suite connects to the Compose instance's `postgres` maintenance database on port 5432. For another instance or port, set `TEST_DATABASE_URL` to a maintenance database URL for a role with `CREATEDB` permission. With the standard Compose credentials, you can also set `LABSYNC_DB_PORT` in the command environment. The suite creates and drops its own databases for the fresh install and upgrade scenarios.
+The suite connects to the Compose instance's `postgres` maintenance database using `LABSYNC_DB_PORT` from the command environment or the root `.env`, defaulting to port 5432. To override the connection, set `TEST_DATABASE_URL` to a maintenance database URL for a role with `CREATEDB` permission. The suite creates and drops its own databases for the fresh install and upgrade scenarios.
 
 The tests cover migrations, same-origin session cookies, project member authorization, and the database constraints for availability and proposed meeting times. [Calendar backend foundation](docs/public/calendar-backend-foundation.md)
