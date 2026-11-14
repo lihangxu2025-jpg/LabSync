@@ -44,3 +44,11 @@ Press `Ctrl+C` in each application terminal to stop its server. Stop the databas
 To enable session authentication, generate a local secret with `node -p "require('node:crypto').randomBytes(32).toString('base64url')"` and set it as `BETTER_AUTH_SECRET` in `backend/.env`. `BETTER_AUTH_URL` defaults to `http://localhost:3000`. Set it to the browser-facing origin if you use a different host or port. Apply the migrations before starting the API.
 
 The same-origin `/api/auth/sign-up/email` and `/api/auth/sign-in/email` endpoints issue a session cookie. `GET /api/projects/:projectId/members` requires that cookie and a matching `ProjectMember` record. For local testing, add membership records in the development database for the registered test users.
+
+### Backend Integration Tests
+
+Start PostgreSQL with `docker compose up -d --wait db`, install dependencies with `npm ci`, and run `npm test` from the repository root. The suite builds the backend and starts Express and Next.js on temporary loopback ports.
+
+By default, the suite connects to the Compose instance's `postgres` maintenance database on port 5432. For another instance or port, set `TEST_DATABASE_URL` to a maintenance database URL for a role with `CREATEDB` permission. With the standard Compose credentials, you can also set `LABSYNC_DB_PORT` in the command environment. The suite creates and drops its own databases for the fresh install and upgrade scenarios.
+
+The tests cover migrations, same-origin session cookies, project member authorization, and the database constraints for availability and proposed meeting times.

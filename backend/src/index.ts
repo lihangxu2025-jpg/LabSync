@@ -65,7 +65,12 @@ app.get("/api/demo/project", async (_request, response) => {
 
 // Bind the local API and report readiness after the listening event fires.
 // 绑定本地 API 地址，在触发 listening 事件后输出就绪信息。
-const server = app.listen(port, "127.0.0.1");
+export const server = app.listen(port, "127.0.0.1");
 server.once("listening", () => {
-  console.log(`LabSync API listening at http://127.0.0.1:${port}`);
+  // Report the actual bound port when the OS assigns one for tests.
+  // 测试使用系统分配的端口时，输出实际监听端口。
+  const address = server.address();
+  if (address && typeof address !== "string") {
+    console.log(`LabSync API listening at http://127.0.0.1:${address.port}`);
+  }
 });
