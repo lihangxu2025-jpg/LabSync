@@ -97,7 +97,7 @@ erDiagram
 
 ## 后端实现规划
 
-周历路由由现有 Express 服务挂载，复用共享的 Prisma Client 访问 PostgreSQL。当前骨架已有 `Project` 和示例查询接口，正式会话、项目成员校验与周历数据表需要在本阶段接入。 [Express 入口](../../backend/src/index.ts) · [Prisma Schema](../../backend/prisma/schema.prisma)
+周历路由由现有 Express 服务挂载，复用共享的 Prisma Client 访问 PostgreSQL。后端第一阶段已接入 Better Auth 会话和项目成员校验，并添加周历数据表与集成测试。下一阶段接入空闲提交和周历读取接口。 [第一阶段实现与测试](calendar-backend-foundation.zh-CN.md)
 
 ### 模块划分
 

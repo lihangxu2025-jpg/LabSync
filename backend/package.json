@@ -5,14 +5,17 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "prisma generate && tsc",
+    "test": "npm run build && node --test test/calendar-foundation.test.mjs",
     "start": "node dist/index.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "prisma db seed"
   },
   "dependencies": {
+    "@better-auth/prisma-adapter": "1.7.23",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "better-auth": "1.7.23",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "pg": "^8.23.1"

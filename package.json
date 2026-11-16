@@ -12,6 +12,7 @@
     "db:generate": "npm run db:generate --workspace=backend",
     "db:migrate": "npm run db:migrate --workspace=backend",
     "db:seed": "npm run db:seed --workspace=backend",
-    "build": "npm run build --workspaces"
+    "build": "npm run build --workspaces",
+    "test": "npm test --workspace=backend"
   }
 }
