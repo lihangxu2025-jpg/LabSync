@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+
+const weekStart = "2026-11-23";
+const morning = { startsAt: "2026-11-24T15:00:00.000Z", endsAt: "2026-11-24T16:00:00.000Z" };
+const afternoon = { startsAt: "2026-11-24T19:00:00.000Z", endsAt: "2026-11-24T20:00:00.000Z" };
+const evening = { startsAt: "2026-11-24T23:00:00.000Z", endsAt: "2026-11-25T00:00:00.000Z" };
+
+/**
+ * Exercise both calendar endpoints through the real same-origin Next.js rewrite.
+ * 通过实际的 Next.js 同源转发验证两个周历接口。
+ */
+export async function testCalendarAvailability(t, { db, origin, groupA, groupB, a, b, c }) {
+  /**
+   * Send a cookie-authenticated request and assert its JSON status contract.
+   * 使用 Cookie 发出请求并校验 JSON 响应和状态码。
+   */
+  async function request(projectId, suffix, user, status, options = {}) {
+    const headers = new Headers(options.headers);
+    if (user) headers.set("Cookie", user.cookie);
+    const response = await fetch(`${origin}/api/projects/${projectId}/calendar${suffix}`, {
+      ...options,
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const result = await response.json();
+    if (status >= 400) assert.equal(typeof result.error, "string");
+    return result;
+  }
+
+  // Use one request builder to keep each case focused on the input under test.
+  // 公用请求构造逻辑，让每个用例聚焦于要验证的输入。
+  const read = (projectId, user, week = weekStart, status = 200) =>
+    request(projectId, `?weekStart=${encodeURIComponent(week)}`, user, status);
+  const write = (projectId, user, payload, status = 200, requestOrigin = origin) =>
+    request(projectId, "/availability", user, status, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...(requestOrigin ? { Origin: requestOrigin } : {}) },
+      body: JSON.stringify(payload),
+    });
+  const save = (projectId, user, intervals, week = weekStart) => write(projectId, user, { weekStart: week, intervals });
+
+  await t.test("stores each member's weekly availability and distinguishes empty from unsubmitted", async () => {
+    const blank = await read(groupA, a);
+    assert.deepEqual(blank, {
+      projectId: groupA,
+      weekStart,
+      timeZone: "America/Toronto",
+      members: [
+        { userId: a.userId, name: "A", hasSubmitted: false },
+        { userId: b.userId, name: "B", hasSubmitted: false },
+      ],
+      availability: [],
+      meetingSlots: [],
+    });
+
+    // Send an unsorted mix of offset, duplicate, adjacent, and overlapping intervals.
+    // 提交未排序的带偏移、重复、相邻和重叠区间。
+    const extendedMorning = { ...morning, endsAt: "2026-11-24T17:00:00.000Z" };
+    const saved = await save(groupA, a, [
+      afternoon,
+      { startsAt: "2026-11-24T11:30:00-05:00", endsAt: "2026-11-24T12:00:00-05:00" },
+      morning,
+      { startsAt: "2026-11-24T15:30Z", endsAt: "2026-11-24T16:30Z" },
+      morning,
+    ]);
+    assert.equal(saved.weekStart, weekStart);
+    assert.deepEqual(saved.intervals, [extendedMorning, afternoon]);
+    assert.equal(new Date(saved.updatedAt).toISOString(), saved.updatedAt);
+    await save(groupA, b, [evening]);
+    assert.deepEqual((await read(groupA, b)).availability, [
+      { userId: a.userId, ...extendedMorning }, { userId: a.userId, ...afternoon }, { userId: b.userId, ...evening },
+    ]);
+
+    await save(groupA, a, [morning]);
+    assert.deepEqual((await read(groupA, b)).availability, [{ userId: a.userId, ...morning }, { userId: b.userId, ...evening }]);
+    assert.deepEqual((await save(groupA, a, [])).intervals, []);
+    const cleared = await read(groupA, b);
+    assert.deepEqual(cleared.members.map(({ hasSubmitted }) => hasSubmitted), [true, true]);
+    assert.deepEqual(cleared.availability, [{ userId: b.userId, ...evening }]);
+  });
+
+  await t.test("validates dates, timestamps, and JSON without changing saved data", async () => {
+    await save(groupA, a, [morning]);
+    const before = await read(groupA, a);
+    const invalidPayloads = [
+      null, [], { weekStart }, { weekStart, intervals: {} }, { weekStart, intervals: [null] },
+      { weekStart, intervals: [{ startsAt: morning.startsAt }] },
+      ...["2026-02-30", "2026-11-24", "2026-1-12"].map((week) => ({ weekStart: week, intervals: [] })),
+      ...[
+        { ...morning, startsAt: morning.endsAt },
+        { ...morning, startsAt: afternoon.startsAt },
+        { ...morning, startsAt: "2026-11-24T15:00:00" },
+        { ...morning, startsAt: "2026-11-24T15:00:00.000Z\n" },
+        { ...morning, startsAt: "2026-02-30T10:00:00Z" },
+        { ...morning, startsAt: "2026-11-24T24:00:00Z" },
+        { ...morning, startsAt: "2026-11-23T04:59:59.999Z" },
+        { ...morning, endsAt: "2026-11-30T05:00:00.001Z" },
+      ].map((interval) => ({ weekStart, intervals: [interval] })),
+    ];
+    for (const payload of invalidPayloads) await write(groupA, a, payload, 400);
+    await request(groupA, "/availability", a, 400, {
+      method: "PUT", headers: { Origin: origin, "content-type": "application/json" }, body: "{",
+    });
+    await request(groupA, "", a, 400);
+    await request(groupA, `?weekStart=${weekStart}&weekStart=${weekStart}`, a, 400);
+    await read(groupA, a, "2026-11-24", 400);
+    assert.deepEqual(await read(groupA, a), before);
+  });
+
+  await t.test("enforces membership, derives write ownership, and requires the trusted origin", async () => {
+    const payload = { weekStart, intervals: [afternoon] };
+    await read(groupA, undefined, weekStart, 401);
+    await write(groupA, undefined, payload, 401);
+    // C's session was expired by the foundation suite before these cases run.
+    // 第一阶段测试已将 C 的会话设置为过期。
+    await read(groupB, c, weekStart, 401);
+    await write(groupB, c, payload, 401);
+    await read(groupB, b, weekStart, 403);
+    await write(groupB, b, payload, 403);
+    await write(groupA, a, payload, 403, "https://untrusted.example");
+    await write(groupA, a, payload, 403, null);
+
+    // IDs from the body cannot change the member or project resolved by the server.
+    // 请求体中的 ID 无法覆盖服务端确认的成员和项目。
+    await write(groupA, a, { ...payload, projectId: groupB, userId: b.userId });
+    await save(groupB, a, [morning]);
+    assert.deepEqual((await read(groupA, b)).availability, [{ userId: a.userId, ...afternoon }, { userId: b.userId, ...evening }]);
+    assert.deepEqual((await read(groupB, a)).availability, [{ userId: a.userId, ...morning }]);
+  });
+
+  await t.test("handles both Toronto clock changes and half-open meeting boundaries", async () => {
+    // A spring week is 167 hours and a fall week is 169 hours in UTC.
+    // 夏令时开始的一周对应 167 个 UTC 小时，结束的一周对应 169 小时。
+    const spring = "2026-03-02";
+    const fall = "2026-10-26";
+    const springStart = "2026-03-02T05:00:00.000Z";
+    const springEnd = "2026-03-09T04:00:00.000Z";
+    const fallStart = "2026-10-26T04:00:00.000Z";
+    const fallEnd = "2026-11-02T05:00:00.000Z";
+    for (const [week, startsAt, endsAt] of [[spring, springStart, springEnd], [fall, fallStart, fallEnd]]) {
+      const interval = { startsAt, endsAt };
+      assert.deepEqual((await save(groupA, a, [interval], week)).intervals, [interval]);
+      const pastBoundary = new Date(Date.parse(endsAt) + 1).toISOString();
+      await write(groupA, a, { weekStart: week, intervals: [{ startsAt, endsAt: pastBoundary }] }, 400);
+      assert.deepEqual((await read(groupA, a, week)).availability, [{ userId: a.userId, ...interval }]);
+    }
+
+    // Seed meetings directly so the GET can be checked before the meeting write API is added.
+    // 在会议写接口接入前，直接准备会议测试数据以验证读取。
+    await db.query(`INSERT INTO "MeetingSlot" (id, "projectId", "createdBy", "startsAt", "endsAt") VALUES
+      ('spring-before', $1, $3, '2026-03-02T04:00:00Z', $4),
+      ('spring-crossing', $1, $3, '2026-03-09T03:30:00Z', '2026-03-09T04:30:00Z'),
+      ('spring-next', $1, $3, $5, '2026-03-09T05:00:00Z'),
+      ('spring-other-group', $2, $3, '2026-03-05T12:00:00Z', '2026-03-05T13:00:00Z')`,
+    [groupA, groupB, a.userId, springStart, springEnd]);
+    assert.deepEqual((await read(groupA, b, spring)).meetingSlots, [{
+      id: "spring-crossing", createdBy: a.userId, createdByName: "A",
+      startsAt: "2026-03-09T03:30:00.000Z", endsAt: "2026-03-09T04:30:00.000Z",
+    }]);
+    assert.deepEqual((await read(groupA, b, "2026-03-09")).meetingSlots.map(({ id }) => id), ["spring-crossing", "spring-next"]);
+  });
+
+  await t.test("serializes first submissions and replacements while preserving different members' writes", async () => {
+    const week = "2026-11-30";
+    const first = { startsAt: "2026-12-01T15:00:00.000Z", endsAt: "2026-12-01T16:00:00.000Z" };
+    const second = { startsAt: "2026-12-01T17:00:00.000Z", endsAt: "2026-12-01T18:00:00.000Z" };
+    const third = { startsAt: "2026-12-01T19:00:00.000Z", endsAt: "2026-12-01T20:00:00.000Z" };
+    for (const [left, right] of [[[first, third], [second]], [[second, third], [first]]]) {
+      const saved = await Promise.all([save(groupA, a, left, week), save(groupA, a, right, week)]);
+      assert.deepEqual(saved.map(({ intervals }) => intervals), [left, right]);
+      const found = (await read(groupA, a, week)).availability;
+      // Either transaction may commit last. The result must match one complete payload.
+      // 任一事务都可能最后提交，读取结果必须完整匹配其中一份请求。
+      const expected = (found[0].startsAt === left[0].startsAt ? left : right).map((interval) => ({ userId: a.userId, ...interval }));
+      assert.deepEqual(found, expected);
+    }
+    await Promise.all([save(groupA, a, [first], week), save(groupA, b, [third], week)]);
+    assert.deepEqual((await read(groupA, b, week)).availability, [{ userId: a.userId, ...first }, { userId: b.userId, ...third }]);
+  });
+
+  await t.test("rolls back both the interval replacement and the submission timestamp on insert failure", async (test) => {
+    const before = await save(groupA, a, [morning]);
+    // Reject a known-valid interval after old rows are deleted to force a transaction rollback.
+    // 让本身合法的区间在删除旧区间后写入失败，以触发事务回滚。
+    await db.query(`ALTER TABLE "AvailabilityInterval" ADD CONSTRAINT "test_availability_rollback"
+      CHECK ("startsAt" <> '2026-11-24T19:00:00Z'::timestamptz) NOT VALID`);
+    // Capture the expected database error and check that the response keeps its details private.
+    // 捕获预期的数据库错误，并确保响应只包含通用错误信息。
+    const log = test.mock.method(console, "error", () => {});
+    try {
+      const failure = await write(groupA, a, { weekStart, intervals: [afternoon] }, 500);
+      assert.deepEqual(failure, { error: "Calendar request failed." });
+      assert.equal(log.mock.callCount(), 1);
+      const calendar = await read(groupA, a);
+      assert.deepEqual(calendar.availability, [{ userId: a.userId, ...morning }, { userId: b.userId, ...evening }]);
+      const { rows: [submission] } = await db.query(`SELECT "updatedAt" AT TIME ZONE 'UTC' AS "updatedAt"
+        FROM "AvailabilitySubmission" WHERE "projectId" = $1 AND "userId" = $2 AND "weekStart" = $3`,
+      [groupA, a.userId, weekStart]);
+      assert.equal(submission.updatedAt.toISOString(), before.updatedAt);
+    } finally {
+      await db.query('ALTER TABLE "AvailabilityInterval" DROP CONSTRAINT "test_availability_rollback"');
+    }
+  });
+}

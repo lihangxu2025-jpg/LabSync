@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseEnv, promisify } from "node:util";
 import pg from "pg";
+import { testCalendarAvailability } from "./support/calendar-availability.mjs";
 
 const backendDir = fileURLToPath(new URL("../", import.meta.url));
 const frontendDir = resolve(backendDir, "../frontend");
@@ -283,6 +284,10 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
         await assert.rejects(meeting("2026-11-16T14:30:00Z"), { code: "23514" });
         await meeting(end);
       });
+
+      // Exercise the phase-two HTTP routes with the same isolated stack and real sessions.
+      // 使用同一套隔离环境及真实会话，验证第二阶段的 HTTP 路由。
+      await testCalendarAvailability(upgrade, { db, origin, groupA, groupB, a, b, c });
     });
   } finally {
     await admin.end();

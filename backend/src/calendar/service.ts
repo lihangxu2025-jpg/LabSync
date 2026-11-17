@@ -1,0 +1,88 @@
+import { randomUUID } from "node:crypto";
+import { prisma } from "../db.js";
+import { calendarTimeZone, type CalendarWeek, type TimeInterval } from "./time.js";
+
+/**
+ * Replace one member's weekly availability in a single database transaction.
+ * 在同一个数据库事务中替换某位成员的整周空闲区间。
+ */
+export function replaceAvailability(projectId: string, userId: string, week: CalendarWeek, intervals: TimeInterval[]) {
+  return prisma.$transaction(async (tx) => {
+    // Hold the membership in place until the write commits. A concurrent removal wins if it already committed.
+    // 保存期间锁定成员关系。若成员已被移除，则按最新的成员状态拒绝写入。
+    const [member] = await tx.$queryRaw<{ userId: string }[]>`
+      SELECT "userId" FROM "ProjectMember"
+      WHERE "projectId" = ${projectId} AND "userId" = ${userId}
+      FOR KEY SHARE
+    `;
+    if (!member) return null;
+
+    // PostgreSQL locks the same submission row on conflict, including concurrent first submissions.
+    // 发生唯一键冲突时由 PostgreSQL 锁住同一条提交记录，包括并发首次提交的情况。
+    const [submission] = await tx.$queryRaw<{ id: string; updatedAt: Date }[]>`
+      INSERT INTO "AvailabilitySubmission" ("id", "projectId", "userId", "weekStart", "updatedAt")
+      VALUES (${randomUUID()}, ${projectId}, ${userId}, ${week.weekStart}::date, clock_timestamp() AT TIME ZONE 'UTC')
+      ON CONFLICT ("projectId", "weekStart", "userId") DO UPDATE
+      SET "updatedAt" = clock_timestamp() AT TIME ZONE 'UTC'
+      RETURNING "id", "updatedAt"
+    `;
+
+    // An empty submission keeps its parent row and removes all of its intervals.
+    // 空提交保留提交记录，并清除其下的全部区间。
+    await tx.availabilityInterval.deleteMany({ where: { submissionId: submission.id } });
+    if (intervals.length) {
+      await tx.availabilityInterval.createMany({
+        data: intervals.map((interval) => ({ ...interval, submissionId: submission.id })),
+      });
+    }
+    return { weekStart: week.weekStart, intervals, updatedAt: submission.updatedAt };
+  }, { isolationLevel: "ReadCommitted" });
+}
+
+/**
+ * Load the authorized project's calendar from a single database snapshot.
+ * 从同一个数据库快照读取已授权项目的周历。
+ */
+export function readCalendar(projectId: string, userId: string, week: CalendarWeek) {
+  return prisma.$transaction(async (tx) => {
+    const roster = await tx.projectMember.findMany({
+      where: { projectId },
+      orderBy: [{ user: { name: "asc" } }, { userId: "asc" }],
+      select: {
+        userId: true,
+        user: { select: { name: true } },
+        submissions: { where: { weekStart: week.date }, select: { id: true } },
+      },
+    });
+    if (!roster.some((member) => member.userId === userId)) return null;
+
+    // Submission state comes from the parent row, including members with zero intervals.
+    // 提交状态以提交记录为准，包含明确提交了零段区间的成员。
+    const members = roster.map((member) => ({
+      userId: member.userId,
+      name: member.user.name,
+      hasSubmitted: member.submissions.length > 0,
+    }));
+    const intervals = await tx.availabilityInterval.findMany({
+      where: { submission: { projectId, weekStart: week.date } },
+      orderBy: [{ startsAt: "asc" }, { submission: { userId: "asc" } }],
+      select: { startsAt: true, endsAt: true, submission: { select: { userId: true } } },
+    });
+
+    // Use half-open overlap and return the original meeting times for display.
+    // 按左闭右开的边界查找相交会议，并返回其原始起止时间供前端显示。
+    const meetings = await tx.meetingSlot.findMany({
+      where: { projectId, startsAt: { lt: week.endsAt }, endsAt: { gt: week.startsAt } },
+      orderBy: [{ startsAt: "asc" }, { id: "asc" }],
+      select: { id: true, createdBy: true, startsAt: true, endsAt: true, creator: { select: { name: true } } },
+    });
+    return {
+      projectId,
+      weekStart: week.weekStart,
+      timeZone: calendarTimeZone,
+      members,
+      availability: intervals.map(({ submission, ...interval }) => ({ userId: submission.userId, ...interval })),
+      meetingSlots: meetings.map(({ creator, ...meeting }) => ({ ...meeting, createdByName: creator.name })),
+    };
+  }, { isolationLevel: "RepeatableRead" });
+}

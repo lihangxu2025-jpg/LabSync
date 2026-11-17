@@ -7,7 +7,7 @@ import { prisma } from "./db.js";
 // 后续处理函数通过 Express 的 response.locals 取得已校验的项目和用户 ID。
 type ProjectPath = { projectId: string };
 type ProjectLocals = { projectAccess: { projectId: string; userId: string } };
-type ProjectHandler = RequestHandler<ProjectPath, unknown, unknown, unknown, ProjectLocals>;
+export type ProjectHandler = RequestHandler<ProjectPath, unknown, unknown, unknown, ProjectLocals>;
 
 /**
  * Authenticate the request and require membership in the project named in its path.
