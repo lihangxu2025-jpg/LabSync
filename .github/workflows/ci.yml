@@ -1,0 +1,64 @@
+# Run the repository checks for pull requests into main and pushes to main.
+# 针对合入 main 的 PR 和推送到 main 的提交运行仓库检查。
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Cancel superseded runs for the same branch or pull request.
+# 同一分支或 PR 有新提交时取消旧的运行。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Frontend build and backend integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # Disposable PostgreSQL matching compose.yaml, with CI-only credentials.
+    # The role owns the instance, so the suite can create and drop its own databases.
+    # 与 compose.yaml 相同版本的临时 PostgreSQL，使用仅限 CI 的凭据。
+    # 该角色拥有实例权限，测试可以自行创建和删除临时数据库。
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: labsync_ci
+          POSTGRES_PASSWORD: labsync_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U labsync_ci -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: postgresql://labsync_ci:labsync_ci@127.0.0.1:5432/postgres
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build frontend
+        run: npm run build --workspace=frontend
+
+      # Generates Prisma Client, compiles the backend, and runs the integration suite.
+      # 生成 Prisma Client、编译后端并运行集成测试。
+      - run: npm test
