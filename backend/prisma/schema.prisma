@@ -31,6 +31,8 @@ model Project {
   /// 用于读取小组共享周历的成员和拟议会议关联。
   members      ProjectMember[]
   meetingSlots MeetingSlot[]
+  experiments   Experiment[]
+  resources     Resource[]
 }
 
 /// Better Auth identity shared by sessions, project memberships, and meeting authorship.
@@ -47,6 +49,7 @@ model User {
   accounts      Account[]
   memberships   ProjectMember[]
   meetingSlots  MeetingSlot[]
+  resources     Resource[]
 
   @@map("user")
 }
@@ -169,4 +172,49 @@ model MeetingSlot {
 
   @@index([projectId, startsAt])
   @@index([createdBy])
+}
+
+
+/// An experiment belonging to a laboratory project.
+model Experiment {
+  id          String     @id @default(cuid())
+  projectId   String
+  name        String
+  description String?
+  createdAt   DateTime   @default(now())
+
+  project     Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  resources   Resource[]
+
+  @@unique([id, projectId])
+  @@index([projectId])
+}
+
+/// Metadata for a file stored in cloud object storage.
+model Resource {
+  id           String    @id @default(cuid())
+  projectId    String
+  experimentId String?
+  uploadedBy   String
+  title        String
+  type         String
+  mimeType     String
+  objectKey    String         @unique
+  sizeBytes    BigInt?
+  status       ResourceStatus @default(PENDING)
+  createdAt    DateTime       @default(now())
+
+  project      Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  experiment   Experiment? @relation(fields: [experimentId, projectId], references: [id, projectId], onDelete: NoAction, onUpdate: NoAction)
+  uploader     User        @relation(fields: [uploadedBy], references: [id], onDelete: Restrict)
+
+  @@index([projectId, type])
+  @@index([experimentId])
+}
+
+
+/// Upload state of a resource.
+enum ResourceStatus {
+  PENDING
+  AVAILABLE
 }
