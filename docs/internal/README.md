@@ -9,5 +9,6 @@
 | [项目实施方案](LabSync%20项目方案%20旧项目适配与会议协调.docx) | 旧项目适配、会议协调开发、团队分工和验收安排。 |
 | [多人空闲时间对齐与周历规划](availability-calendar-plan.zh-CN.md) | 周历交互、数据流、数据结构、API 与实时同步。 |
 | [周历后端第一阶段实现与测试](calendar-backend-foundation.zh-CN.md) | 已实现的会话和成员接口、数据库归属约束与测试运行方法。 |
+| [周历后端第二阶段 空闲提交与周历读取](calendar-availability.zh-CN.md) | 接口约定、时间校验、事务保存、周历读取和 Docker 测试。 |
 
 [对外英文文档索引](../README.md)
