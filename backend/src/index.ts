@@ -4,7 +4,7 @@ import { auth } from "./auth.js";
 import { prisma } from "./db.js";
 import { DEMO_PROJECT_SLUG } from "./demo-project.js";
 import { listProjectMembers, requireProjectMember } from "./project-access.js";
-import { listResources } from "./resources.js";
+import { completeResourceUpload, deleteResource, downloadResource, initializeResourceUpload, listResources } from "./resources.js";
 
 // Configure Express after the database module has loaded environment values.
 // 数据库模块加载环境变量后，配置 Express 应用。
@@ -25,10 +25,17 @@ if (auth) {
   });
 }
 
+// Parse JSON for project APIs after Better Auth handles its own requests.
+app.use(express.json({ limit: "64kb" }));
+
 // Authorize project membership before querying the member list.
 // 先验证项目成员资格，再查询成员名单。
 app.get("/api/projects/:projectId/members", requireProjectMember, listProjectMembers);
 app.get("/api/projects/:projectId/resources", requireProjectMember, listResources);
+app.post("/api/projects/:projectId/resources/uploads", requireProjectMember, initializeResourceUpload);
+app.post("/api/projects/:projectId/resources/:resourceId/complete", requireProjectMember, completeResourceUpload);
+app.get("/api/projects/:projectId/resources/:resourceId/download", requireProjectMember, downloadResource);
+app.delete("/api/projects/:projectId/resources/:resourceId", requireProjectMember, deleteResource);
 
 /**
  * Read the seeded project for the frontend connectivity check.

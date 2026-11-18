@@ -2,6 +2,7 @@ import {
   HeadObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
+  DeleteObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -14,9 +15,9 @@ type StorageConfig = {
 };
 
 let cachedConfig: StorageConfig | undefined;
+let cachedSettings: string[] | undefined;
 
 function getStorageConfig(): StorageConfig {
-  if (cachedConfig) return cachedConfig;
 
   const region = process.env.S3_REGION;
   const endpoint = process.env.S3_ENDPOINT;
@@ -28,6 +29,14 @@ function getStorageConfig(): StorageConfig {
     throw new Error("Cloud storage is not configured.");
   }
 
+  const settings = [region, endpoint ?? "", bucket, accessKeyId, secretAccessKey];
+
+  if (cachedConfig && cachedSettings?.every(
+    (value, index) => value === settings[index],
+  )) {
+    return cachedConfig;
+  }
+
   const client = new S3Client({
     region,
     ...(endpoint ? { endpoint } : {}),
@@ -35,6 +44,7 @@ function getStorageConfig(): StorageConfig {
   });
 
   cachedConfig = { client, bucket };
+  cachedSettings = settings;
   return cachedConfig;
 }
 
@@ -83,4 +93,18 @@ export async function getStoredFileSize(
   return result.ContentLength === undefined
     ? null
     : BigInt(result.ContentLength);
+}
+
+/**
+ * Remove a resource object from S3-compatible storage.
+ */
+export async function deleteStoredFile(objectKey: string): Promise<void> {
+  const { client, bucket } = getStorageConfig();
+
+  await client.send(
+    new DeleteObjectCommand({
+      Bucket: bucket,
+      Key: objectKey,
+    }),
+  );
 }

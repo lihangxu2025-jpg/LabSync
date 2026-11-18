@@ -8,6 +8,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseEnv, promisify } from "node:util";
+import nock from "nock";
 import pg from "pg";
 
 const backendDir = fileURLToPath(new URL("../", import.meta.url));
@@ -299,6 +300,443 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         headers: cookie ? { cookie } : {},
         signal: AbortSignal.timeout(10_000),
       });
+
+    await t.test("validates upload initialization", async (upload) => {
+      const endpoint = `${origin}/api/projects/${projectA}/resources/uploads`;
+
+      const payload = {
+        title: "New Protocol",
+        type: "PROTOCOL",
+        mimeType: "application/pdf",
+        experimentId: "experiment-a",
+      };
+
+      const postUpload = (cookie, body) =>
+        fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(cookie ? { cookie } : {}),
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(10_000),
+        });
+
+      await upload.test("requires login", async () => {
+        const response = await postUpload(undefined, payload);
+        assert.equal(response.status, 401);
+      });
+
+      await upload.test("requires project membership", async () => {
+        const response = await postUpload(outsider.cookie, payload);
+        assert.equal(response.status, 403);
+      });
+
+      await upload.test("rejects invalid metadata", async () => {
+        const response = await postUpload(member.cookie, {
+          ...payload,
+          title: "",
+        });
+        assert.equal(response.status, 400);
+      });
+
+      await upload.test("rejects a cross-project experiment", async () => {
+        const response = await postUpload(member.cookie, {
+          ...payload,
+          experimentId: "experiment-b",
+        });
+        assert.equal(response.status, 404);
+      });
+
+      await upload.test("does not save a resource without S3 configuration", async () => {
+        const response = await postUpload(member.cookie, payload);
+        assert.equal(response.status, 503);
+
+        const { rows } = await db.query(
+          'SELECT id FROM "Resource" WHERE title = $1',
+          ["New Protocol"],
+        );
+        assert.equal(rows.length, 0);
+      });
+    });
+
+    await t.test("rejects another member completing an upload", async () => {
+      await db.query(
+        'INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)',
+        [projectA, outsider.userId],
+      );
+
+      const response = await fetch(
+        `${origin}/api/projects/${projectA}/resources/resource-pending/complete`,
+        {
+          method: "POST",
+          headers: { cookie: outsider.cookie },
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+
+      assert.equal(response.status, 403);
+
+      await db.query(
+        'DELETE FROM "ProjectMember" WHERE "projectId" = $1 AND "userId" = $2',
+        [projectA, outsider.userId],
+      );
+    });
+
+    await t.test("returns 409 when the cloud file is missing", async () => {
+      const previous = Object.fromEntries(
+        ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET",
+         "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"].map(
+          (key) => [key, process.env[key]],
+        ),
+      );
+
+      const endpoint = "http://127.0.0.1:19090";
+
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1",
+          S3_ENDPOINT: endpoint,
+          S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key",
+          S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+
+        const mock = nock(endpoint)
+          .head("/labsync-test/resource-pending")
+          .reply(404, "", {
+            "x-amz-error-code": "NoSuchKey",
+          });
+
+        const response = await fetch(
+          `${origin}/api/projects/${projectA}/resources/resource-pending/complete`,
+          {
+            method: "POST",
+            headers: { cookie: member.cookie },
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+
+        assert.equal(response.status, 409);
+        assert.ok(mock.isDone());
+
+        const { rows } = await db.query(
+          'SELECT status FROM "Resource" WHERE id = $1',
+          ["resource-pending"],
+        );
+        assert.equal(rows[0].status, "PENDING");
+      } finally {
+        nock.cleanAll();
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
+    await t.test("validates upload completion", async (completion) => {
+      const complete = (resourceId, cookie, projectId = projectA) =>
+        fetch(
+          `${origin}/api/projects/${projectId}/resources/${resourceId}/complete`,
+          {
+            method: "POST",
+            headers: cookie ? { cookie } : {},
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+
+      await completion.test("requires login", async () => {
+        const response = await complete("resource-pending");
+        assert.equal(response.status, 401);
+      });
+
+      await completion.test("requires project membership", async () => {
+        const response = await complete("resource-pending", outsider.cookie);
+        assert.equal(response.status, 403);
+      });
+
+      await completion.test("does not expose other project resources", async () => {
+        const response = await complete("resource-b", member.cookie);
+        assert.equal(response.status, 404);
+      });
+
+      await completion.test("rejects an already available resource", async () => {
+        const response = await complete("resource-a", member.cookie);
+        assert.equal(response.status, 409);
+      });
+
+      await completion.test("requires cloud storage for pending uploads", async () => {
+        const response = await complete("resource-pending", member.cookie);
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), {
+          error: "Cloud storage is not configured.",
+        });
+
+        const { rows } = await db.query(
+          'SELECT status FROM "Resource" WHERE id = $1',
+          ["resource-pending"],
+        );
+        assert.equal(rows[0].status, "PENDING");
+      });
+    });
+
+    await t.test("generates a signed download URL", async () => {
+      const keys = [
+        "S3_REGION", "S3_ENDPOINT", "S3_BUCKET",
+        "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
+      ];
+      const previous = Object.fromEntries(
+        keys.map((key) => [key, process.env[key]]),
+      );
+
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1",
+          S3_ENDPOINT: "http://127.0.0.1:19090",
+          S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key",
+          S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+
+        const response = await fetch(
+          `${origin}/api/projects/${projectA}/resources/resource-a/download`,
+          {
+            headers: { cookie: member.cookie },
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+
+        assert.equal(response.status, 200);
+
+        const { resourceId, downloadUrl, expiresIn } = await response.json();
+        assert.equal(resourceId, "resource-a");
+        assert.equal(expiresIn, 300);
+
+        const url = new URL(downloadUrl);
+        assert.equal(url.hostname, "127.0.0.1");
+        assert.equal(url.pathname, "/labsync-test/resource-a");
+        assert.equal(url.searchParams.get("X-Amz-Expires"), "300");
+        assert.ok(url.searchParams.has("X-Amz-Signature"));
+      } finally {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
+    await t.test("validates resource downloads", async (download) => {
+      const getDownload = (resourceId, cookie) =>
+        fetch(
+          `${origin}/api/projects/${projectA}/resources/${resourceId}/download`,
+          {
+            headers: cookie ? { cookie } : {},
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+
+      await download.test("requires login", async () => {
+        const response = await getDownload("resource-a");
+        assert.equal(response.status, 401);
+      });
+
+      await download.test("rejects nonmembers", async () => {
+        const response = await getDownload("resource-a", outsider.cookie);
+        assert.equal(response.status, 403);
+      });
+
+      await download.test("hides resources from other projects", async () => {
+        const response = await getDownload("resource-b", member.cookie);
+        assert.equal(response.status, 404);
+      });
+
+      await download.test("rejects pending resources", async () => {
+        const response = await getDownload("resource-pending", member.cookie);
+        assert.equal(response.status, 404);
+      });
+
+      await download.test("requires cloud storage configuration", async () => {
+        const response = await getDownload("resource-a", member.cookie);
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), {
+          error: "Cloud storage is not configured.",
+        });
+      });
+    });
+
+    await t.test("preserves records when S3 deletion fails", async () => {
+      const keys = [
+        "S3_REGION", "S3_ENDPOINT", "S3_BUCKET",
+        "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
+      ];
+      const previous = Object.fromEntries(
+        keys.map((key) => [key, process.env[key]]),
+      );
+
+      const endpoint = "http://127.0.0.1:19090";
+
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1",
+          S3_ENDPOINT: endpoint,
+          S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key",
+          S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+
+        const mock = nock(endpoint)
+          .delete("/labsync-test/resource-a")
+          .query(true)
+          .reply(
+            403,
+            "<Error><Code>AccessDenied</Code><Message>Access denied</Message></Error>",
+            { "Content-Type": "application/xml" },
+          );
+
+        const response = await fetch(
+          `${origin}/api/projects/${projectA}/resources/resource-a`,
+          {
+            method: "DELETE",
+            headers: { cookie: member.cookie },
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+
+        assert.equal(response.status, 503);
+        assert.ok(mock.isDone());
+
+        const { rows } = await db.query(
+          'SELECT id FROM "Resource" WHERE id = $1',
+          ["resource-a"],
+        );
+        assert.equal(rows.length, 1);
+      } finally {
+        nock.cleanAll();
+
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
+    await t.test("validates resource deletion", async (deletion) => {
+      const remove = (resourceId, cookie) =>
+        fetch(
+          `${origin}/api/projects/${projectA}/resources/${resourceId}`,
+          {
+            method: "DELETE",
+            headers: cookie ? { cookie } : {},
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+
+      await deletion.test("requires login", async () => {
+        const response = await remove("resource-a");
+        assert.equal(response.status, 401);
+      });
+
+      await deletion.test("rejects nonmembers", async () => {
+        const response = await remove("resource-a", outsider.cookie);
+        assert.equal(response.status, 403);
+      });
+
+      await deletion.test("hides resources from other projects", async () => {
+        const response = await remove("resource-b", member.cookie);
+        assert.equal(response.status, 404);
+      });
+
+      await deletion.test("rejects deletion by another project member", async () => {
+        await db.query(
+          'INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)',
+          [projectA, outsider.userId],
+        );
+
+        try {
+          const response = await remove("resource-a", outsider.cookie);
+          assert.equal(response.status, 403);
+        } finally {
+          await db.query(
+            'DELETE FROM "ProjectMember" WHERE "projectId" = $1 AND "userId" = $2',
+            [projectA, outsider.userId],
+          );
+        }
+      });
+
+      await deletion.test("preserves records when storage is unconfigured", async () => {
+        const response = await remove("resource-a", member.cookie);
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), {
+          error: "Cloud storage is not configured.",
+        });
+
+        const { rows } = await db.query(
+          'SELECT id FROM "Resource" WHERE id = $1',
+          ["resource-a"],
+        );
+        assert.equal(rows.length, 1);
+      });
+    });
+
+    await t.test("deletes the database record after S3 succeeds", async () => {
+      const keys = [
+        "S3_REGION", "S3_ENDPOINT", "S3_BUCKET",
+        "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
+      ];
+      const previous = Object.fromEntries(
+        keys.map((key) => [key, process.env[key]]),
+      );
+
+      const endpoint = "http://127.0.0.1:19090";
+
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1",
+          S3_ENDPOINT: endpoint,
+          S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key",
+          S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+
+        const mock = nock(endpoint)
+          .delete("/labsync-test/resource-pending")
+          .query(true)
+          .reply(204);
+
+        const url = `${origin}/api/projects/${projectA}/resources/resource-pending`;
+        const headers = { cookie: member.cookie };
+
+        const response = await fetch(url, {
+          method: "DELETE",
+          headers,
+          signal: AbortSignal.timeout(10_000),
+        });
+
+        assert.equal(response.status, 204);
+        assert.equal(await response.text(), "");
+        assert.ok(mock.isDone());
+
+        const { rows } = await db.query(
+          'SELECT id FROM "Resource" WHERE id = $1',
+          ["resource-pending"],
+        );
+        assert.equal(rows.length, 0);
+
+        const again = await fetch(url, {
+          method: "DELETE",
+          headers,
+          signal: AbortSignal.timeout(10_000),
+        });
+        assert.equal(again.status, 404);
+      } finally {
+        nock.cleanAll();
+
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
 
     await t.test("requires a valid session", async () => {
       const response = await getResources(projectA);

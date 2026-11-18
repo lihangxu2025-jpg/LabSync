@@ -2,7 +2,7 @@ import type { RequestHandler } from "express";
 
 import { prisma } from "./db.js";
 
-type ProjectParams = { projectId: string };
+type ProjectParams = { projectId: string; resourceId?: string };
 
 type ProjectLocals = {
   projectAccess: { projectId: string; userId: string };
@@ -70,5 +70,259 @@ export const listResources: ResourceHandler = async (request, response) => {
   } catch (error) {
     console.error("Failed to list resources", error);
     response.status(503).json({ error: "Failed to load resources." });
+  }
+};
+
+/**
+ * Validate upload metadata and issue a temporary URL for direct cloud upload.
+ */
+export const initializeResourceUpload: ResourceHandler = async (request, response) => {
+  const { projectId, userId } = response.locals.projectAccess;
+  const body: unknown = request.body;
+
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    response.status(400).json({ error: "A JSON object is required." });
+    return;
+  }
+
+  const data = body as Record<string, unknown>;
+  const { title, type, mimeType, experimentId } = data;
+
+  if (
+    typeof title !== "string" ||
+    !title.trim() ||
+    title.length > 200 ||
+    typeof type !== "string" ||
+    !type.trim() ||
+    type.length > 50 ||
+    typeof mimeType !== "string" ||
+    !/^[\w.+-]+\/[\w.+-]+$/.test(mimeType) ||
+    (experimentId !== undefined &&
+      experimentId !== null &&
+      (typeof experimentId !== "string" || !experimentId.trim()))
+  ) {
+    response.status(400).json({ error: "Invalid resource metadata." });
+    return;
+  }
+
+  try {
+    if (typeof experimentId === "string") {
+      const experiment = await prisma.experiment.findFirst({
+        where: { id: experimentId, projectId },
+        select: { id: true },
+      });
+
+      if (!experiment) {
+        response.status(404).json({ error: "Experiment not found." });
+        return;
+      }
+    }
+
+    const { randomUUID } = await import("node:crypto");
+    const { createUploadUrl } = await import("./storage.js");
+
+    const resourceId = randomUUID();
+    const objectKey = `projects/${projectId}/resources/${resourceId}`;
+    const uploadUrl = await createUploadUrl(objectKey, mimeType);
+
+    const resource = await prisma.resource.create({
+      data: {
+        id: resourceId,
+        projectId,
+        experimentId: typeof experimentId === "string" ? experimentId : null,
+        uploadedBy: userId,
+        title: title.trim(),
+        type: type.trim(),
+        mimeType,
+        objectKey,
+        status: "PENDING",
+      },
+      select: { id: true, status: true },
+    });
+
+    response.status(201).json({
+      resource,
+      uploadUrl,
+      expiresIn: 300,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "Cloud storage is not configured.") {
+      response.status(503).json({ error: error.message });
+      return;
+    }
+
+    console.error("Failed to initialize resource upload", error);
+    response.status(503).json({ error: "Failed to initialize upload." });
+  }
+};
+
+/**
+ * Confirm an uploaded file exists in cloud storage before making it available.
+ */
+export const completeResourceUpload: ResourceHandler = async (request, response) => {
+  const { projectId, userId } = response.locals.projectAccess;
+  const resourceId = request.params.resourceId;
+
+  if (!resourceId) {
+    response.status(400).json({ error: "Resource ID is required." });
+    return;
+  }
+
+  try {
+    const resource = await prisma.resource.findFirst({
+      where: { id: resourceId, projectId },
+    });
+
+    if (!resource) {
+      response.status(404).json({ error: "Resource not found." });
+      return;
+    }
+
+    if (resource.uploadedBy !== userId) {
+      response.status(403).json({ error: "Only the uploader can complete this upload." });
+      return;
+    }
+
+    if (resource.status === "AVAILABLE") {
+      response.status(409).json({ error: "Resource is already available." });
+      return;
+    }
+
+    const { getStoredFileSize } = await import("./storage.js");
+    const sizeBytes = await getStoredFileSize(resource.objectKey);
+
+    if (sizeBytes === null) {
+      response.status(409).json({ error: "Uploaded file size is unavailable." });
+      return;
+    }
+
+    const updated = await prisma.resource.updateMany({
+      where: { id: resourceId, projectId, uploadedBy: userId, status: "PENDING" },
+      data: { status: "AVAILABLE", sizeBytes },
+    });
+
+    if (updated.count !== 1) {
+      response.status(409).json({ error: "Upload status has changed." });
+      return;
+    }
+
+    response.json({
+      resource: {
+        id: resource.id,
+        status: "AVAILABLE",
+        sizeBytes: sizeBytes.toString(),
+      },
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "Cloud storage is not configured.") {
+      response.status(503).json({ error: error.message });
+      return;
+    }
+
+    if (
+      error instanceof Error &&
+      (error.name === "NotFound" || error.name === "NoSuchKey")
+    ) {
+      response.status(409).json({ error: "Uploaded file not found in cloud storage." });
+      return;
+    }
+
+    console.error("Failed to complete resource upload", error);
+    response.status(503).json({ error: "Failed to verify uploaded file." });
+  }
+};
+
+/**
+ * Issue a temporary download URL for an available project resource.
+ */
+export const downloadResource: ResourceHandler = async (request, response) => {
+  const { projectId } = response.locals.projectAccess;
+  const resourceId = request.params.resourceId;
+
+  if (!resourceId) {
+    response.status(400).json({ error: "Resource ID is required." });
+    return;
+  }
+
+  try {
+    const resource = await prisma.resource.findFirst({
+      where: { id: resourceId, projectId, status: "AVAILABLE" },
+      select: { id: true, objectKey: true },
+    });
+
+    if (!resource) {
+      response.status(404).json({ error: "Resource not found." });
+      return;
+    }
+
+    const { createDownloadUrl } = await import("./storage.js");
+    const downloadUrl = await createDownloadUrl(resource.objectKey);
+
+    response.json({
+      resourceId: resource.id,
+      downloadUrl,
+      expiresIn: 300,
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === "Cloud storage is not configured."
+    ) {
+      response.status(503).json({ error: error.message });
+      return;
+    }
+
+    console.error("Failed to generate resource download URL", error);
+    response.status(503).json({ error: "Failed to prepare download." });
+  }
+};
+
+/**
+ * Delete a resource owned by the current user.
+ */
+export const deleteResource: ResourceHandler = async (request, response) => {
+  const { projectId, userId } = response.locals.projectAccess;
+  const resourceId = request.params.resourceId;
+
+  if (!resourceId) {
+    response.status(400).json({ error: "Resource ID is required." });
+    return;
+  }
+
+  try {
+    const resource = await prisma.resource.findFirst({
+      where: { id: resourceId, projectId },
+      select: { id: true, uploadedBy: true, objectKey: true },
+    });
+
+    if (!resource) {
+      response.status(404).json({ error: "Resource not found." });
+      return;
+    }
+
+    if (resource.uploadedBy !== userId) {
+      response.status(403).json({ error: "Only the uploader can delete this resource." });
+      return;
+    }
+
+    const { deleteStoredFile } = await import("./storage.js");
+    await deleteStoredFile(resource.objectKey);
+
+    await prisma.resource.deleteMany({
+      where: { id: resourceId, projectId, uploadedBy: userId },
+    });
+
+    response.status(204).end();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === "Cloud storage is not configured."
+    ) {
+      response.status(503).json({ error: error.message });
+      return;
+    }
+
+    console.error("Failed to delete resource", error);
+    response.status(503).json({ error: "Failed to delete resource." });
   }
 };
