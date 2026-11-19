@@ -2,6 +2,7 @@ import { toNodeHandler } from "better-auth/node";
 import express from "express";
 import { auth } from "./auth.js";
 import { prisma } from "./db.js";
+import { createExperiment, listExperiments } from "./experiments.js";
 import { DEMO_PROJECT_SLUG } from "./demo-project.js";
 import { listProjectMembers, requireProjectMember } from "./project-access.js";
 import { completeResourceUpload, deleteResource, downloadResource, initializeResourceUpload, listResources } from "./resources.js";
@@ -31,6 +32,8 @@ app.use(express.json({ limit: "64kb" }));
 // Authorize project membership before querying the member list.
 // 先验证项目成员资格，再查询成员名单。
 app.get("/api/projects/:projectId/members", requireProjectMember, listProjectMembers);
+app.get("/api/projects/:projectId/experiments", requireProjectMember, listExperiments);
+app.post("/api/projects/:projectId/experiments", requireProjectMember, createExperiment);
 app.get("/api/projects/:projectId/resources", requireProjectMember, listResources);
 app.post("/api/projects/:projectId/resources/uploads", requireProjectMember, initializeResourceUpload);
 app.post("/api/projects/:projectId/resources/:resourceId/complete", requireProjectMember, completeResourceUpload);

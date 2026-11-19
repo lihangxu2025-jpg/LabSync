@@ -738,6 +738,82 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       }
     });
 
+    await t.test("validates experiment APIs", async (suite) => {
+      const endpoint = `${origin}/api/projects/${projectA}/experiments`;
+
+      const getExperiments = (cookie, projectId = projectA) =>
+        fetch(`${origin}/api/projects/${projectId}/experiments`, {
+          headers: cookie ? { cookie } : {},
+          signal: AbortSignal.timeout(10_000),
+        });
+
+      await suite.test("requires login", async () => {
+        const response = await getExperiments();
+        assert.equal(response.status, 401);
+      });
+
+      await suite.test("rejects nonmembers", async () => {
+        const response = await getExperiments(outsider.cookie);
+        assert.equal(response.status, 403);
+      });
+
+      await suite.test("isolates project experiments", async () => {
+        const response = await getExperiments(member.cookie);
+        assert.equal(response.status, 200);
+
+        const { experiments } = await response.json();
+        assert.deepEqual(experiments.map(({ id }) => id), ["experiment-a"]);
+
+        const other = await getExperiments(member.cookie, projectB);
+        assert.equal(other.status, 200);
+        assert.deepEqual(
+          (await other.json()).experiments.map(({ id }) => id),
+          ["experiment-b"],
+        );
+      });
+
+      await suite.test("creates an experiment", async () => {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            cookie: member.cookie,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            name: "New Experiment",
+            description: "Testing resource management",
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+
+        assert.equal(response.status, 201);
+
+        const { experiment } = await response.json();
+        assert.equal(experiment.name, "New Experiment");
+        assert.equal(experiment.description, "Testing resource management");
+
+        const { rows } = await db.query(
+          'SELECT "projectId" FROM "Experiment" WHERE id = $1',
+          [experiment.id],
+        );
+        assert.equal(rows[0].projectId, projectA);
+      });
+
+      await suite.test("rejects invalid experiment details", async () => {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            cookie: member.cookie,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ name: "   " }),
+          signal: AbortSignal.timeout(10_000),
+        });
+
+        assert.equal(response.status, 400);
+      });
+    });
+
     await t.test("requires a valid session", async () => {
       const response = await getResources(projectA);
       assert.equal(response.status, 401);
