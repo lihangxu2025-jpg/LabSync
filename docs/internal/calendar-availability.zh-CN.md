@@ -1,6 +1,6 @@
 # 周历后端第二阶段 空闲提交与周历读取
 
-项目成员可以保存自己在指定周的空闲时间，并读取同组成员的提交状态、空闲区间和已有拟议会议。第二阶段复用第一阶段的 PostgreSQL 表和 Better Auth 会话。重叠计算、拟议会议提交和 SSE 属于后续阶段。 [周历规划](availability-calendar-plan.zh-CN.md#后端实现规划) · [English developer guide](../public/calendar-availability.md)
+项目成员可以保存自己在指定周的空闲时间，并读取同组成员的提交状态、空闲区间和已有拟议会议。第二阶段复用第一阶段的 PostgreSQL 表和 Better Auth 会话。第三阶段文档说明重叠响应和当前的半小时校验规则。 [周历规划](availability-calendar-plan.zh-CN.md#后端实现规划) · [第三阶段开发者文档](calendar-overlap.zh-CN.md) · [English developer guide](../public/calendar-availability.md)
 
 ## 请求和权限
 
@@ -13,7 +13,7 @@
 
 ## 时间校验与区间合并
 
-以下请求保存多伦多当地时间 2026 年 11 月 24 日 10:00–11:00。`weekStart` 是该周周一的日期。`startsAt` 和 `endsAt` 是实际时间点，接受带 `Z` 或 UTC 偏移的 ISO 8601 时间戳，小数秒最多三位。成功响应中的时间点用 UTC 表示。
+以下请求保存多伦多当地时间 2026 年 11 月 24 日 10:00–11:00。`weekStart` 是该周周一的日期。`startsAt` 和 `endsAt` 是带 `Z` 或 UTC 偏移的 ISO 8601 时间戳。第三阶段要求它们对齐多伦多当地的整点或半点，秒和毫秒为零。成功响应中的时间点用 UTC 表示。 [半小时校验](calendar-overlap.zh-CN.md#半小时校验与前端对接)
 
 ```json
 {

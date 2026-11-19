@@ -10,5 +10,6 @@
 | [多人空闲时间对齐与周历规划](availability-calendar-plan.zh-CN.md) | 周历交互、数据流、数据结构、API 与实时同步。 |
 | [周历后端第一阶段实现与测试](calendar-backend-foundation.zh-CN.md) | 已实现的会话和成员接口、数据库归属约束与测试运行方法。 |
 | [周历后端第二阶段 空闲提交与周历读取](calendar-availability.zh-CN.md) | 接口约定、时间校验、事务保存、周历读取和 Docker 测试。 |
+| [周历后端第三阶段 空闲重叠计算](calendar-overlap.zh-CN.md) | 区间端点计算、半小时校验、前端填格和测试。 |
 
 [对外英文文档索引](../README.md)
