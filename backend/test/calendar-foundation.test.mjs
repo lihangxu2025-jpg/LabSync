@@ -287,7 +287,7 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
 
       // Exercise the phase-two HTTP routes with the same isolated stack and real sessions.
       // 使用同一套隔离环境及真实会话，验证第二阶段的 HTTP 路由。
-      await testCalendarAvailability(upgrade, { db, origin, groupA, groupB, a, b, c });
+      await testCalendarAvailability(upgrade, { db, origin, groupA, groupB, a, b, register });
     });
   } finally {
     await admin.end();

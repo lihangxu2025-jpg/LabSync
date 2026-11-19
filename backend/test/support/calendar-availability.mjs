@@ -9,7 +9,7 @@ const evening = { startsAt: "2026-11-24T23:00:00.000Z", endsAt: "2026-11-25T00:0
  * Exercise both calendar endpoints through the real same-origin Next.js rewrite.
  * 通过实际的 Next.js 同源转发验证两个周历接口。
  */
-export async function testCalendarAvailability(t, { db, origin, groupA, groupB, a, b, c }) {
+export async function testCalendarAvailability(t, { db, origin, groupA, groupB, a, b, register }) {
   /**
    * Send a cookie-authenticated request and assert its JSON status contract.
    * 使用 Cookie 发出请求并校验 JSON 响应和状态码。
@@ -113,10 +113,14 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     const payload = { weekStart, intervals: [afternoon] };
     await read(groupA, undefined, weekStart, 401);
     await write(groupA, undefined, payload, 401);
-    // C's session was expired by the foundation suite before these cases run.
-    // 第一阶段测试已将 C 的会话设置为过期。
-    await read(groupB, c, weekStart, 401);
-    await write(groupB, c, payload, 401);
+    // Give this test its own member and session so it can verify access before and after expiration.
+    // 为本用例创建独立成员和会话，验证过期前后的访问结果。
+    const expiredMember = await register("Expired");
+    await db.query('INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)', [groupB, expiredMember.userId]);
+    await read(groupB, expiredMember);
+    await db.query(`UPDATE "session" SET "expiresAt" = now() - INTERVAL '1 minute' WHERE "userId" = $1`, [expiredMember.userId]);
+    await read(groupB, expiredMember, weekStart, 401);
+    await write(groupB, expiredMember, payload, 401);
     await read(groupB, b, weekStart, 403);
     await write(groupB, b, payload, 403);
     await write(groupA, a, payload, 403, "https://untrusted.example");
