@@ -1,6 +1,7 @@
 import { toNodeHandler } from "better-auth/node";
 import express from "express";
 import { auth } from "./auth.js";
+import { calendarRouter } from "./calendar/routes.js";
 import { prisma } from "./db.js";
 import { createExperiment, listExperiments } from "./experiments.js";
 import { DEMO_PROJECT_SLUG } from "./demo-project.js";
@@ -39,6 +40,10 @@ app.post("/api/projects/:projectId/resources/uploads", requireProjectMember, ini
 app.post("/api/projects/:projectId/resources/:resourceId/complete", requireProjectMember, completeResourceUpload);
 app.get("/api/projects/:projectId/resources/:resourceId/download", requireProjectMember, downloadResource);
 app.delete("/api/projects/:projectId/resources/:resourceId", requireProjectMember, deleteResource);
+
+// Calendar requests use their own JSON parser, after Better Auth's routes.
+// 周历接口使用独立的 JSON 解析器，挂载在 Better Auth 路由之后。
+app.use("/api/projects", calendarRouter);
 
 /**
  * Read the seeded project for the frontend connectivity check.

@@ -2,6 +2,14 @@
 
 Commit times are shown in Eastern Time, with the newest entries first.
 
+## 2026-11-18
+
+- **13:57:45 (Jinxi Hu)** Added English and Chinese developer guides for the weekly availability and calendar APIs. The guides cover request validation, Toronto week boundaries, transaction behavior, and frontend integration. All 12 tests passed with Docker Compose and PostgreSQL 18. [English guide](docs/public/calendar-availability.md) · [Chinese guide](docs/internal/calendar-availability.zh-CN.md)
+
+## 2026-11-17
+
+- **18:54:39 (Jinxi Hu)** Added APIs for project members to replace their own weekly availability and read the group's calendar. Saves merge overlapping and adjacent intervals, preserve empty submissions, and roll back on failure. Calendar reads return member submission status, availability, and saved proposed meetings from one database snapshot. Added integration tests for project isolation, daylight saving boundaries, concurrent saves, and rollback. [Test cases](backend/test/support/calendar-availability.mjs)
+
 ## 2026-11-13
 
 - **13:47:10 (Jinxi Hu)** Added `npm run setup` to create missing environment files, generate Prisma Client, apply migrations, and seed the demo project. Updated the README with separate Docker, frontend, and backend commands. Verified setup on a fresh database, repeatable seeding, and the project query through Express and Next.js. [Development setup](README.md#run-the-development-scaffold)
