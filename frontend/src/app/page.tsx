@@ -8,6 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
  * 页面从 Express 示例接口响应中读取并展示的项目字段。
  */
 type Project = {
+  id: string;
   slug: string;
   name: string;
   description: string;

@@ -39,7 +39,7 @@ function getStorageConfig(): StorageConfig {
 
   const client = new S3Client({
     region,
-    ...(endpoint ? { endpoint } : {}),
+    ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
     credentials: { accessKeyId, secretAccessKey },
   });
 

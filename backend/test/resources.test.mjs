@@ -117,6 +117,17 @@ async function startWebStack(onCleanup, databaseUrl) {
   process.env.BETTER_AUTH_URL = origin;
   process.env.BETTER_AUTH_SECRET = randomBytes(32).toString("base64url");
 
+  // Keep local cloud credentials out of the isolated test environment.
+  for (const key of [
+    "S3_REGION",
+    "S3_ENDPOINT",
+    "S3_BUCKET",
+    "S3_ACCESS_KEY_ID",
+    "S3_SECRET_ACCESS_KEY",
+  ]) {
+    process.env[key] = "";
+  }
+
   const { prisma } = await import("../dist/db.js");
   onCleanup(() => prisma.$disconnect());
   const { server } = await import("../dist/index.js");
