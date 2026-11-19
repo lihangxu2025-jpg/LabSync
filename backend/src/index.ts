@@ -27,6 +27,12 @@ if (auth) {
   });
 }
 
+// Prevent caching of project API responses, including JSON parsing errors.
+app.use("/api/projects", (_request, response, next) => {
+  response.setHeader("Cache-Control", "no-store");
+  next();
+});
+
 // Parse JSON for project APIs after Better Auth handles its own requests.
 app.use(express.json({ limit: "64kb" }));
 
@@ -78,6 +84,26 @@ app.get("/api/demo/project", async (_request, response) => {
     console.error("Failed to query the demo project", error);
     response.status(503).json({ error: "Database query failed." });
   }
+});
+
+// Return JSON for malformed request bodies instead of Express's default HTML.
+app.use((
+  error: unknown,
+  _request: express.Request,
+  response: express.Response,
+  next: express.NextFunction,
+) => {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "type" in error &&
+    error.type === "entity.parse.failed"
+  ) {
+    response.status(400).json({ error: "Invalid JSON request body." });
+    return;
+  }
+
+  next(error);
 });
 
 // Bind the local API and report readiness after the listening event fires.
