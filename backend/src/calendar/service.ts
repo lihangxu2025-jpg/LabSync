@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "../db.js";
+import { computeOverlapSegments } from "./overlap.js";
 import { calendarTimeZone, type CalendarWeek, type TimeInterval } from "./time.js";
 
 /**
@@ -43,8 +44,8 @@ export function replaceAvailability(projectId: string, userId: string, week: Cal
  * Load the authorized project's calendar from a single database snapshot.
  * 从同一个数据库快照读取已授权项目的周历。
  */
-export function readCalendar(projectId: string, userId: string, week: CalendarWeek) {
-  return prisma.$transaction(async (tx) => {
+export async function readCalendar(projectId: string, userId: string, week: CalendarWeek) {
+  const calendar = await prisma.$transaction(async (tx) => {
     const roster = await tx.projectMember.findMany({
       where: { projectId },
       orderBy: [{ user: { name: "asc" } }, { userId: "asc" }],
@@ -85,4 +86,9 @@ export function readCalendar(projectId: string, userId: string, week: CalendarWe
       meetingSlots: meetings.map(({ creator, ...meeting }) => ({ ...meeting, createdByName: creator.name })),
     };
   }, { isolationLevel: "RepeatableRead" });
+
+  // Derive segments from the exact intervals returned to the caller after the read transaction closes.
+  // 读事务结束后，用即将返回给调用方的同一批空闲区间计算重叠片段。
+  if (!calendar) return null;
+  return { ...calendar, overlapSegments: computeOverlapSegments(calendar.availability) };
 }

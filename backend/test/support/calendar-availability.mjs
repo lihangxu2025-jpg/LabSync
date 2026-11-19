@@ -53,6 +53,7 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       ],
       availability: [],
       meetingSlots: [],
+      overlapSegments: [],
     });
 
     // Send an unsorted mix of offset, duplicate, adjacent, and overlapping intervals.
@@ -106,6 +107,28 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     await request(groupA, "", a, 400);
     await request(groupA, `?weekStart=${weekStart}&weekStart=${weekStart}`, a, 400);
     await read(groupA, a, "2026-11-24", 400);
+    assert.deepEqual(await read(groupA, a), before);
+  });
+
+  await t.test("validates both endpoints on Toronto's half-hour grid before replacing availability", async () => {
+    // The submitted offset can differ from Toronto's. Check where the actual instants land in Toronto.
+    // 请求中的偏移可以与多伦多不同，应以实际时间点在多伦多的位置判断是否对齐。
+    const aligned = { startsAt: "2026-11-24T15:30:00.000Z", endsAt: morning.endsAt };
+    const saved = await save(groupA, a, [{
+      startsAt: "2026-11-24T10:45:00-04:45", endsAt: "2026-11-24T11:15:00-04:45",
+    }]);
+    assert.deepEqual(saved.intervals, [aligned]);
+    const before = await read(groupA, a);
+    const misaligned = [
+      { ...morning, startsAt: "2026-11-24T10:00:00-04:45" },
+      { ...morning, endsAt: "2026-11-24T16:15:00Z" },
+      { ...morning, startsAt: "2026-11-24T15:00:01Z" },
+      { ...morning, endsAt: "2026-11-24T16:00:00.001Z" },
+    ];
+    for (const interval of misaligned) {
+      const failure = await write(groupA, a, { weekStart, intervals: [interval] }, 400);
+      assert.match(failure.error, /half hour/);
+    }
     assert.deepEqual(await read(groupA, a), before);
   });
 
@@ -206,5 +229,39 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     } finally {
       await db.query('ALTER TABLE "AvailabilityInterval" DROP CONSTRAINT "test_availability_rollback"');
     }
+  });
+
+  await t.test("derives overlap from the requested project and week on each calendar read", async () => {
+    // Use a separate week so this test starts with no submissions in either of the two projects.
+    // 使用独立周次，使本用例开始时两个项目都没有该周的提交。
+    const week = "2026-12-07";
+    const third = await register("Overlap");
+    await db.query('INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)', [groupA, third.userId]);
+    const time = (clock) => `2026-12-08T${clock}:00.000Z`;
+    const interval = (start, end) => ({ startsAt: time(start), endsAt: time(end) });
+    const segment = (start, end, ...availableUserIds) => ({ ...interval(start, end), availableUserIds: availableUserIds.sort() });
+    await save(groupA, a, [interval("15:00", "16:00")], week);
+    await save(groupA, b, [interval("15:30", "16:30")], week);
+    await save(groupA, third, [interval("16:00", "17:00")], week);
+    await save(groupB, a, [interval("18:00", "19:00")], week);
+
+    assert.deepEqual((await read(groupA, b, week)).overlapSegments, [
+      segment("15:00", "15:30", a.userId), segment("15:30", "16:00", a.userId, b.userId),
+      segment("16:00", "16:30", b.userId, third.userId), segment("16:30", "17:00", third.userId),
+    ]);
+    assert.deepEqual((await read(groupB, a, week)).overlapSegments, [segment("18:00", "19:00", a.userId)]);
+    assert.deepEqual((await read(groupA, a, "2026-12-14")).overlapSegments, []);
+
+    // A replacement changes the next GET, and clearing all inputs leaves no segments.
+    // 替换区间后下次 GET 返回新结果，清空所有区间后返回空数组。
+    await save(groupA, a, [interval("16:30", "17:00")], week);
+    assert.deepEqual((await read(groupA, b, week)).overlapSegments, [
+      segment("15:30", "16:00", b.userId), segment("16:00", "16:30", b.userId, third.userId),
+      segment("16:30", "17:00", a.userId, third.userId),
+    ]);
+    for (const member of [a, b, third]) await save(groupA, member, [], week);
+    const cleared = await read(groupA, a, week);
+    assert.ok(cleared.members.every(({ hasSubmitted }) => hasSubmitted));
+    assert.deepEqual(cleared.overlapSegments, []);
   });
 }
