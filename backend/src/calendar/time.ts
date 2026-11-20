@@ -84,6 +84,17 @@ function parseInstant(value: unknown): Date {
 }
 
 /**
+ * Check that an instant lands on :00 or :30 in the calendar's local time.
+ * 检查时间点是否对齐周历当地时间的整点或半点。
+ */
+function isHalfHourAligned(instant: Date): boolean {
+  const halfHourInMilliseconds = 30 * 60 * 1000;
+  // Apply the actual UTC offset before checking the local minute, second, and millisecond.
+  // 加上实际 UTC 偏移后，同时检查当地时间的分钟、秒和毫秒。
+  return (instant.getTime() + offsetAt(instant)) % halfHourInMilliseconds === 0;
+}
+
+/**
  * Validate the weekly payload and combine duplicate, overlapping, or adjacent intervals.
  * 校验一周的提交内容，并合并重复、重叠或相邻的区间。
  */
@@ -102,6 +113,9 @@ export function parseAvailability(body: unknown): { week: CalendarWeek; interval
     if (startsAt >= endsAt) throw new CalendarInputError("Each interval must end after it starts.");
     if (startsAt < week.startsAt || endsAt > week.endsAt) {
       throw new CalendarInputError("Each interval must fit within the requested week.");
+    }
+    if (!isHalfHourAligned(startsAt) || !isHalfHourAligned(endsAt)) {
+      throw new CalendarInputError("Interval start and end times must align to a half hour in America/Toronto.");
     }
     return { startsAt, endsAt };
   });

@@ -2,6 +2,10 @@
 
 Commit times are shown in Eastern Time, with the newest entries first.
 
+## 2026-11-19
+
+- **18:49:35 (Jinxi Hu)** Added `overlapSegments` to weekly calendar reads and required availability endpoints to align to Toronto's half-hour grid. The server computes overlaps from saved intervals and returns the member IDs that cover each segment. All 17 tests passed with Docker Compose and PostgreSQL 18. [English developer guide](docs/public/calendar-overlap.md) · [Chinese developer guide](docs/internal/calendar-overlap.zh-CN.md)
+
 ## 2026-11-18
 
 - **13:57:45 (Jinxi Hu)** Added English and Chinese developer guides for the weekly availability and calendar APIs. The guides cover request validation, Toronto week boundaries, transaction behavior, and frontend integration. All 12 tests passed with Docker Compose and PostgreSQL 18. [English guide](docs/public/calendar-availability.md) · [Chinese guide](docs/internal/calendar-availability.zh-CN.md)
