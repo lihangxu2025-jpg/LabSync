@@ -4,6 +4,7 @@ Commit times are shown in Eastern Time, with the newest entries first.
 
 ## 2026-11-19
 
+- **21:55:13 (Chengxi Xiong)** Added `GET /api/projects/:projectId/calendar/candidates`, which ranks half-hour meeting starts for a given duration and invitee list. Members count only when they are free for the whole meeting. Results put full attendance first, then attendee count, then the earlier start, and list who can and cannot attend. Added daylight saving week tests for candidates and overlap. All 26 tests passed with Docker Compose and PostgreSQL 18. [English developer guide](docs/public/calendar-candidates.md) · [Chinese developer guide](docs/internal/calendar-candidates.zh-CN.md)
 - **18:49:35 (Jinxi Hu)** Added `overlapSegments` to weekly calendar reads and required availability endpoints to align to Toronto's half-hour grid. The server computes overlaps from saved intervals and returns the member IDs that cover each segment. All 17 tests passed with Docker Compose and PostgreSQL 18. [English developer guide](docs/public/calendar-overlap.md) · [Chinese developer guide](docs/internal/calendar-overlap.zh-CN.md)
 
 ## 2026-11-18

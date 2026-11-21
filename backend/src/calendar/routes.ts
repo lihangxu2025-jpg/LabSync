@@ -1,7 +1,8 @@
 import { Router, json, type ErrorRequestHandler } from "express";
 import { authBaseURL } from "../auth.js";
 import { requireProjectMember, type ProjectHandler } from "../project-access.js";
-import { readCalendar, replaceAvailability } from "./service.js";
+import { parseCandidateQuery } from "./candidates.js";
+import { readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
 import { CalendarInputError, parseAvailability, parseCalendarWeek } from "./time.js";
 
 /**
@@ -47,6 +48,23 @@ const getCalendar: ProjectHandler = async (request, response) => {
 };
 
 /**
+ * Return ranked meeting start times for the requested week, duration, and invitees.
+ * 按所请求的周次、时长和受邀成员返回排序后的会议候选时间。
+ */
+const getCandidates: ProjectHandler = async (request, response) => {
+  const query = request.query as Record<string, unknown>;
+  const week = parseCalendarWeek(query.weekStart);
+  const options = parseCandidateQuery(query);
+  const { projectId, userId } = response.locals.projectAccess;
+  const candidates = await readMeetingCandidates(projectId, userId, week, options);
+  if (!candidates) {
+    response.status(403).json({ error: "Project membership is required." });
+    return;
+  }
+  response.json(candidates);
+};
+
+/**
  * Return JSON errors and keep database details in the server log.
  * 返回 JSON 错误，并将数据库错误详情留在服务端日志。
  */
@@ -78,5 +96,6 @@ const handleCalendarError: ErrorRequestHandler = (error, _request, response, nex
 
 export const calendarRouter = Router();
 calendarRouter.get("/:projectId/calendar", requireProjectMember, getCalendar);
+calendarRouter.get("/:projectId/calendar/candidates", requireProjectMember, getCandidates);
 calendarRouter.put("/:projectId/calendar/availability", requireProjectMember, requireCalendarOrigin, json(), putAvailability);
 calendarRouter.use(handleCalendarError);
