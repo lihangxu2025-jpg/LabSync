@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "../db.js";
+import { rankMeetingCandidates, type CandidateQuery } from "./candidates.js";
 import { computeOverlapSegments } from "./overlap.js";
-import { calendarTimeZone, type CalendarWeek, type TimeInterval } from "./time.js";
+import { CalendarInputError, calendarTimeZone, type CalendarWeek, type TimeInterval } from "./time.js";
 
 /**
  * Replace one member's weekly availability in a single database transaction.
@@ -91,4 +92,41 @@ export async function readCalendar(projectId: string, userId: string, week: Cale
   // 读事务结束后，用即将返回给调用方的同一批空闲区间计算重叠片段。
   if (!calendar) return null;
   return { ...calendar, overlapSegments: computeOverlapSegments(calendar.availability) };
+}
+
+/**
+ * Rank meeting start times for the requested week from the same snapshot that a calendar read uses.
+ * 基于与周历读取相同的数据快照，为所请求的周次排序会议候选时间。
+ */
+export async function readMeetingCandidates(projectId: string, userId: string, week: CalendarWeek,
+                                            { durationMinutes, inviteeIds, limit }: CandidateQuery) {
+  const calendar = await readCalendar(projectId, userId, week);
+  if (!calendar) return null;
+
+  // Default to the whole roster. Explicit invitees must belong to this project.
+  // 默认邀请全体成员。显式指定的受邀成员必须属于本项目。
+  const rosterIds = calendar.members.map((member) => member.userId);
+  const invitees = inviteeIds ?? rosterIds;
+  if (invitees.some((id) => !rosterIds.includes(id))) {
+    throw new CalendarInputError("Every userId must belong to this project.");
+  }
+
+  const ranked = rankMeetingCandidates({
+    intervals: calendar.availability,
+    inviteeIds: invitees,
+    durationMinutes,
+    rangeStartsAt: week.startsAt,
+    rangeEndsAt: week.endsAt,
+  });
+  return {
+    projectId,
+    weekStart: week.weekStart,
+    timeZone: calendarTimeZone,
+    durationMinutes,
+    inviteeIds: [...invitees].sort(),
+    // Tell the client explicitly when no start lets every invitee attend for the full duration.
+    // 没有任何起点能让全体受邀成员全程参加时，明确告知客户端。
+    hasFullAttendance: ranked.some((candidate) => candidate.fullAttendance),
+    candidates: ranked.slice(0, limit),
+  };
 }

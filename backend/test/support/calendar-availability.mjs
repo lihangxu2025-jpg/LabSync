@@ -264,4 +264,50 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.ok(cleared.members.every(({ hasSubmitted }) => hasSubmitted));
     assert.deepEqual(cleared.overlapSegments, []);
   });
+
+  await t.test("ranks full-duration meeting candidates for the requested invitees and project", async () => {
+    // Use a separate week. Group A now has A, B, and the member added by the overlap case; group B has A and C.
+    // 使用独立周次。小组 A 此时有 A、B 及重叠用例加入的成员，小组 B 有 A 和 C。
+    const week = "2026-12-21";
+    const time = (clock) => `2026-12-22T${clock}:00.000Z`;
+    const interval = (start, end) => ({ startsAt: time(start), endsAt: time(end) });
+    const candidates = (projectId, user, query, status = 200) =>
+      request(projectId, `/candidates?weekStart=${week}&${query}`, user, status);
+    await save(groupA, a, [interval("15:00", "17:00")], week);
+    await save(groupA, b, [interval("15:30", "16:30")], week);
+    await save(groupB, a, [interval("18:00", "19:00")], week);
+
+    // Only 15:30 gives A and B a full hour together. A alone can start at 15:00 or 16:00.
+    // 只有 15:30 开始时 A、B 能一起参加整整一小时。A 单独可在 15:00 或 16:00 开始。
+    const pair = await candidates(groupA, b, `durationMinutes=60&userIds=${b.userId},${a.userId}`);
+    assert.equal(pair.hasFullAttendance, true);
+    assert.deepEqual(pair.inviteeIds, [a.userId, b.userId].sort());
+    assert.deepEqual(pair.candidates.map(({ startsAt, endsAt, fullAttendance, unavailableUserIds }) =>
+      ({ startsAt, endsAt, fullAttendance, unavailableUserIds })), [
+      { ...interval("15:30", "16:30"), fullAttendance: true, unavailableUserIds: [] },
+      { ...interval("15:00", "16:00"), fullAttendance: false, unavailableUserIds: [b.userId] },
+      { ...interval("16:00", "17:00"), fullAttendance: false, unavailableUserIds: [b.userId] },
+    ]);
+
+    // By default the whole roster is invited. The member without a submission makes full attendance impossible.
+    // 默认邀请全体成员。未提交的成员使全员到场无法实现。
+    const roster = await candidates(groupA, a, "durationMinutes=60&limit=1");
+    const members = (await read(groupA, a, week)).members;
+    assert.ok(members.some(({ hasSubmitted }) => !hasSubmitted));
+    assert.equal(roster.hasFullAttendance, false);
+    assert.deepEqual(roster.inviteeIds, members.map(({ userId }) => userId).sort());
+    assert.equal(roster.candidates.length, 1);
+    assert.deepEqual(roster.candidates[0].availableUserIds, [a.userId, b.userId].sort());
+
+    // Group B only sees its own availability for the same member and week.
+    // 小组 B 对同一成员、同一周只读取本组的空闲记录。
+    const other = await candidates(groupB, a, "durationMinutes=60");
+    assert.deepEqual(other.candidates.map(({ startsAt, endsAt }) => ({ startsAt, endsAt })), [interval("18:00", "19:00")]);
+
+    await candidates(groupA, undefined, "durationMinutes=60", 401);
+    await candidates(groupB, b, "durationMinutes=60", 403);
+    await candidates(groupA, a, "durationMinutes=45", 400);
+    await candidates(groupB, a, `durationMinutes=60&userIds=${b.userId}`, 400);
+    await request(groupA, "/candidates?weekStart=2026-12-22&durationMinutes=60", a, 400);
+  });
 }
