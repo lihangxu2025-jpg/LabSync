@@ -33,7 +33,7 @@ Stepping uses absolute time. Because Toronto offsets are whole hours, every star
 
 `evaluateAttendance` returns the same attendance split for one specific meeting. Proposed-meeting submission can use it to recheck attendance against the current data instead of trusting the browser preview.
 
-Members without a submission count as unavailable for ranking. The results page should use `hasSubmitted` from the calendar read to show them as not yet replied, so that a missing response is not read as a confirmed absence.
+Members without a submission count as unavailable for ranking. The PR #7 results page reads `hasSubmitted` from the weekly calendar to label them as not yet replied. If a member submits between the two reads, the page can combine newer reply status with older attendance. [Issue #8](https://github.com/lihangxu2025-jpg/LabSync/issues/8)
 
 ## Scope of this delivery
 
@@ -45,13 +45,30 @@ This endpoint ranks candidates within one calendar week. It is a stage toward th
 
 ## Planned refactor for PR #5 and PR #6
 
-PR #6 calls `readCalendar()`, which loads proposed meetings that intersect the week along with their creators and runs PR #5's `computeOverlapSegments()`. Candidate ranking uses the roster and raw availability records, then merges those records by member and checks full-duration attendance at each start. The result is an extra proposed-meeting lookup and two calculations over the same availability records. [Calendar service](../../backend/src/calendar/service.ts)
+This refactor unifies availability coverage for the **single-week** calendar and candidate endpoints and addresses inconsistent candidate and reply snapshots. PR #6 calls `readCalendar()` to load proposed meetings and compute PR #5's `overlapSegments`, then merges the raw intervals by member to evaluate full-duration attendance. PR #7 reads reply status from a separate calendar request. [Calendar service](../../backend/src/calendar/service.ts) · [Issue #8](https://github.com/lihangxu2025-jpg/LabSync/issues/8)
 
-1. Share the project membership check and availability reads between the two endpoints. Keep `RepeatableRead` and a separate snapshot per request. The weekly calendar reads proposed meetings in the same transaction as availability. The candidate endpoint reads the roster and availability only.
-2. Use PR #5's `overlapSegments` as the shared availability representation. Compute the segments once before enumerating candidates. Start each half-open meeting window with the invitee set and intersect it with the `availableUserIds` of every segment that covers part of the window. Any uncovered time inside the window, including a gap at either end, leaves no full-duration attendees. For example, a meeting spanning consecutive `{A, B}` and `{B, C}` segments can only be attended in full by B. Reuse the coverage check in `evaluateAttendance` and remove the candidate-specific merge once equivalence is verified. [Overlap calculation](calendar-overlap.md)
-3. Verify the existing API contracts and compare results before and after the refactor. Preserve response fields, authorization, ID ordering, candidate ranking, and `limit` behavior. Cover changes to the available member set, adjacent segments, gaps, missing submissions, week boundaries, and both daylight saving transitions. Check the database query log to confirm that candidate requests skip `MeetingSlot`.
+### Development order
+
+1. **Share the read.** Authorize membership and read the roster, weekly submission status, and availability intervals in a `RepeatableRead` transaction. Each endpoint uses its own request snapshot. The weekly calendar also reads `MeetingSlot` within its transaction.
+2. **Share the full-duration coverage check.** Compute PR #5's `overlapSegments` once before enumerating candidates. Intersect the invitees with the available members in every segment that intersects the half-open meeting window, checking that the entire window is continuously covered. Any gap leaves the full-duration attendance list empty. Reuse the check in candidate ranking and `evaluateAttendance`. Remove the candidate-specific merge after verifying equivalence. [Overlap calculation](calendar-overlap.md)
+3. **Return submission status in the candidate snapshot.** Add `members` to the candidate response with each project member's `userId`, `name`, and weekly `hasSubmitted`. The submission row determines the status, including an empty submitted list. Rank candidates and populate these fields from the same read.
+4. **Update the PR #7 result cards.** Render full-duration attendance, unavailability, and pending replies using the member status and attendance data in one candidate response. The calendar request can still load or refresh the roster for the filters.
+
+### Acceptance criteria
+
+- **Reads and authorization.** Query logs confirm that only the weekly calendar reads `MeetingSlot`. Its proposed meetings and availability come from the same transaction. Verify project and week isolation, `401` for missing sessions, `403` for non-members, and `400` for invalid invitees.
+- **Algorithm and API parity.** Compare overlap and candidate outputs before and after the refactor. Preserve existing response fields, UTC timestamps, member ID order, ranking, `hasFullAttendance`, and `limit`. Cover adjacent `{A, B}` and `{B, C}` segments, gaps at either end or in the middle, week boundaries, and Toronto's skipped and repeated daylight saving hours.
+- **Issue #8 regression.** Let the candidate request read before B replies, then save availability covering the entire meeting for B and return a weekly calendar response containing the new submission. The old candidate still shows B as not yet replied. After refreshing candidates, B appears as available for the full meeting. A member who submitted an empty list appears as unavailable.
 
 This refactor is planned. The service currently follows the calculation described above.
+
+## Follow-up development
+
+| Work | Scope |
+| --- | --- |
+| Cross-week matching | Support the proposal's date range of up to 14 days. Read the involved weeks and apply continuous coverage to candidates that cross week boundaries. |
+| Daily windows | Let the organizer set eligible time windows in Toronto local time. Define how windows that cross midnight and daylight saving transitions are handled. |
+| Meeting confirmation | At confirmation, check the poll revision and recompute attendance from current availability in the write transaction. Check conflicts with confirmed meetings and prevent duplicate confirmations for the same poll. |
 
 ## Verification
 
