@@ -2,10 +2,10 @@ import type { TimeInterval } from "./time.js";
 
 // Each input interval belongs to one member. The calendar service supplies one project and week.
 // 每条输入区间属于一名成员。周历服务传入同一个项目、同一周的空闲记录。
-type MemberInterval = TimeInterval & { userId: string };
+export type MemberInterval = TimeInterval & { userId: string };
 // Each output segment lists the members who are free throughout that entire segment.
 // 每条输出片段列出在这整段时间内都有空的成员。
-type OverlapSegment = TimeInterval & { availableUserIds: string[] };
+export type OverlapSegment = TimeInterval & { availableUserIds: string[] };
 
 /**
  * Sweep the interval endpoints in time order. Between two consecutive endpoints, no member
