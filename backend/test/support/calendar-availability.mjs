@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
+import pg from "pg";
+import { tsImport } from "tsx/esm/api";
 
 const weekStart = "2026-11-23";
 const morning = { startsAt: "2026-11-24T15:00:00.000Z", endsAt: "2026-11-24T16:00:00.000Z" };
 const afternoon = { startsAt: "2026-11-24T19:00:00.000Z", endsAt: "2026-11-24T20:00:00.000Z" };
 const evening = { startsAt: "2026-11-24T23:00:00.000Z", endsAt: "2026-11-25T00:00:00.000Z" };
+
+// The result page's card grouping, imported from the frontend so the Issue #8 case checks the code users see.
+// 从前端导入结果页的卡片分组逻辑，使 Issue #8 用例验证用户实际看到的代码。
+const { groupCandidateMembers } = await tsImport("../../../frontend/src/lib/candidate-attendance.ts", import.meta.url);
 
 /**
  * Exercise both calendar endpoints through the real same-origin Next.js rewrite.
@@ -282,6 +288,11 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     const pair = await candidates(groupA, b, `durationMinutes=60&userIds=${b.userId},${a.userId}`);
     assert.equal(pair.hasFullAttendance, true);
     assert.deepEqual(pair.inviteeIds, [a.userId, b.userId].sort());
+    // The existing fields keep their names, and the only addition is the whole roster's reply status.
+    // 原有字段保持不变，唯一新增的是全组的回复状态。
+    assert.deepEqual(Object.keys(pair).sort(), ["candidates", "durationMinutes", "hasFullAttendance", "inviteeIds",
+      "members", "projectId", "timeZone", "weekStart"]);
+    assert.deepEqual(pair.members, (await read(groupA, b, week)).members, "subset invitees still get the whole roster");
     assert.deepEqual(pair.candidates.map(({ startsAt, endsAt, fullAttendance, unavailableUserIds }) =>
       ({ startsAt, endsAt, fullAttendance, unavailableUserIds })), [
       { ...interval("15:30", "16:30"), fullAttendance: true, unavailableUserIds: [] },
@@ -309,5 +320,93 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     await candidates(groupA, a, "durationMinutes=45", 400);
     await candidates(groupB, a, `durationMinutes=60&userIds=${b.userId}`, 400);
     await request(groupA, "/candidates?weekStart=2026-12-22&durationMinutes=60", a, 400);
+  });
+
+  await t.test("explains stale candidates with the reply status of their own snapshot (Issue #8)", async () => {
+    // Group A has A, B, "Overlap" (added earlier), and a new member who will submit an empty week.
+    // Nobody has submitted for this week yet.
+    // 小组 A 有 A、B、之前加入的 "Overlap"，以及本用例新加入、将提交空列表的成员。本周尚无人提交。
+    const week = "2027-01-04";
+    const time = (clock) => `2027-01-05T${clock}:00.000Z`;
+    const interval = (start, end) => ({ startsAt: time(start), endsAt: time(end) });
+    const candidates = () => request(groupA, `/candidates?weekStart=${week}&durationMinutes=60`, a, 200);
+    const third = await register("Silent");
+    await db.query('INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)', [groupA, third.userId]);
+    await save(groupA, a, [interval("15:00", "17:00")], week);
+    // An explicit empty submission counts as a reply.
+    // 明确提交空列表也算已回复。
+    await save(groupA, third, [], week);
+
+    const label = (response, userId, members = response.members) => {
+      const candidate = response.candidates.find(({ startsAt }) => startsAt === time("15:00"));
+      return groupCandidateMembers(candidate, members).find((group) => group.members.some((m) => m.userId === userId))?.label;
+    };
+    const stale = await candidates();
+    assert.deepEqual(stale.members.map(({ name, hasSubmitted }) => [name, hasSubmitted]),
+      [["A", true], ["B", false], ["Overlap", false], ["Silent", true]]);
+    assert.equal(label(stale, b.userId), "Not yet replied");
+    assert.equal(label(stale, third.userId), "Unavailable for this time");
+
+    // B now submits availability that covers the whole 15:00 meeting, and a later calendar read sees it.
+    // B 随后提交了覆盖 15:00 整场会议的空闲，之后的周历读取已能看到这次提交。
+    await save(groupA, b, [interval("15:00", "16:00")], week);
+    const calendar = await read(groupA, a, week);
+    assert.equal(calendar.members.find(({ userId }) => userId === b.userId).hasSubmitted, true);
+    // Mixing that newer status into the older candidate is the Issue #8 bug: B would be called unavailable.
+    // 把较新的状态套到较旧的候选上正是 Issue #8 的错误：B 会被显示为不可参加。
+    assert.equal(label(stale, b.userId, calendar.members), "Unavailable for this time");
+    // The page reads status only from the candidate response, so the old card still says B has not replied.
+    // 页面只从候选响应读取状态，因此旧卡片仍显示 B 尚未回复。
+    assert.equal(label(stale, b.userId), "Not yet replied");
+
+    // Refreshing the candidates shows B attending the full meeting.
+    // 刷新候选后，B 显示为可全程参加。
+    const fresh = await candidates();
+    assert.equal(label(fresh, b.userId), "Can attend the full meeting");
+    assert.equal(label(fresh, third.userId), "Unavailable for this time");
+    assert.equal(fresh.members.find(({ userId }) => userId === b.userId).hasSubmitted, true);
+  });
+
+  await t.test("reads MeetingSlot only for the calendar, in the same transaction as availability", async (test) => {
+    // Record SQL text sent through pg while each request runs. The mock is restored when this test ends.
+    // 记录每个请求期间经 pg 发出的 SQL 文本。本用例结束后自动恢复。
+    const original = pg.Client.prototype.query;
+    let recorded = [];
+    test.mock.method(pg.Client.prototype, "query", function (config, ...rest) {
+      recorded.push({ client: this, text: typeof config === "string" ? config : config?.text ?? "" });
+      return original.call(this, config, ...rest);
+    });
+    const capture = async (send) => {
+      recorded = [];
+      await send();
+      return recorded;
+    };
+    const week = "2026-12-21";
+    const calendarQueries = await capture(() => read(groupA, a, week));
+    const candidateQueries = await capture(() =>
+      request(groupA, `/candidates?weekStart=${week}&durationMinutes=60`, a, 200));
+
+    const touches = (queries, table) => queries.filter(({ text }) => text.includes(`"${table}"`));
+    assert.equal(touches(candidateQueries, "MeetingSlot").length, 0, "candidates must not read MeetingSlot");
+    assert.ok(touches(candidateQueries, "AvailabilityInterval").length > 0);
+    const [meeting] = touches(calendarQueries, "MeetingSlot");
+    assert.ok(meeting, "the calendar still reads MeetingSlot");
+
+    // Each endpoint reads inside one REPEATABLE READ transaction. For the calendar, the roster, availability,
+    // and meeting reads run on one connection between that transaction's BEGIN and COMMIT.
+    // 每个接口都在一个 REPEATABLE READ 事务中读取。周历的成员、空闲和会议查询在同一连接上，
+    // 位于该事务的 BEGIN 与 COMMIT 之间。
+    for (const [queries, tables] of [[calendarQueries, ["ProjectMember", "AvailabilityInterval", "MeetingSlot"]],
+                                     [candidateQueries, ["ProjectMember", "AvailabilityInterval"]]]) {
+      const reads = tables.map((table) => queries.indexOf(touches(queries, table).at(-1)));
+      const { client } = queries[reads[0]];
+      const own = (index) => queries[index].client === client;
+      const begin = queries.findLastIndex(({ text }, index) => index < reads[0] && own(index) && /^BEGIN/i.test(text));
+      const commit = queries.findIndex(({ text }, index) => index > reads.at(-1) && own(index) && /^COMMIT/i.test(text));
+      assert.ok(begin >= 0 && commit > begin, "reads are wrapped in a transaction");
+      assert.ok(queries.slice(begin, reads[0]).some(({ text }) => /REPEATABLE READ/i.test(text)));
+      assert.ok(reads.every((index) => own(index) && index > begin && index < commit));
+      assert.equal(queries.filter(({ text }) => /^BEGIN/i.test(text)).length, 1, "one transaction per request");
+    }
   });
 }
