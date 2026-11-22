@@ -5,5 +5,5 @@ export default async function AvailabilityPage({
 }: PageProps<"/projects/[projectId]/calendar/availability">) {
   const { projectId } = await params;
 
-  return <AvailabilityEditor projectId={projectId} />;
+  return <AvailabilityEditor key={projectId} projectId={projectId} />;
 }
