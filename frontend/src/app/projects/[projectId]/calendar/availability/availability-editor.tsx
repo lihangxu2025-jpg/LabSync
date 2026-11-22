@@ -437,11 +437,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       <section className="mt-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50"
+            <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium enabled:hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={saveState === "saving"}
               onClick={() => setWeekStart((current) => addDays(current, -7))}>Previous week</button>
-            <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50"
+            <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium enabled:hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={saveState === "saving"}
               onClick={() => setWeekStart(currentMonday())}>This week</button>
-            <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50"
+            <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium enabled:hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={saveState === "saving"}
               onClick={() => setWeekStart((current) => addDays(current, 7))}>Next week</button>
           </div>
           <p className="font-medium">Week of {weekStart}</p>
