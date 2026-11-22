@@ -9,6 +9,13 @@ type ProjectPath = { projectId: string };
 type ProjectLocals = { projectAccess: { projectId: string; userId: string } };
 export type ProjectHandler = RequestHandler<ProjectPath, unknown, unknown, unknown, ProjectLocals>;
 
+export function findProjectMembership(projectId: string, userId: string) {
+  return prisma.projectMember.findUnique({
+    where: { projectId_userId: { projectId, userId } },
+    select: { userId: true },
+  });
+}
+
 /**
  * Authenticate the request and require membership in the project named in its path.
  * Return 503 when auth is unavailable, 401 for an invalid session, or 403 for a nonmember.
@@ -45,10 +52,7 @@ export const requireProjectMember: ProjectHandler = async (request, response, ne
   // 用 URL 中的项目 ID 和会话认证得到的用户 ID 查询成员关系。
   const { projectId } = request.params;
   const userId = session.user.id;
-  const membership = await prisma.projectMember.findUnique({
-    where: { projectId_userId: { projectId, userId } },
-    select: { userId: true },
-  });
+  const membership = await findProjectMembership(projectId, userId);
 
   if (!membership) {
     response.status(403).json({ error: "Project membership is required." });

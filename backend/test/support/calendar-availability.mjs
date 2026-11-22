@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { tsImport } from "tsx/esm/api";
 
@@ -240,6 +241,52 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     const after = await propose(groupA, a, { startsAt: boundary, endsAt });
     assert.deepEqual((await read(groupA, b, "2027-02-08")).meetingSlots, [crossing, before]);
     assert.deepEqual((await read(groupA, b, "2027-02-15")).meetingSlots, [crossing, after]);
+  });
+
+  await t.test("publishes committed meeting changes to members of the same project over SSE", async (live) => {
+    const requestEvents = (projectId, user, signal = AbortSignal.timeout(10_000)) =>
+      fetch(`${origin}/api/projects/${projectId}/events`, {
+        headers: user ? { Cookie: user.cookie } : {},
+        signal,
+      });
+    assert.equal((await requestEvents(groupA)).status, 401);
+    assert.equal((await requestEvents(groupB, b)).status, 403);
+
+    async function connect(projectId, user) {
+      const controller = new AbortController();
+      live.after(() => controller.abort());
+      const response = await requestEvents(projectId, user, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type"), /^text\/event-stream/);
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      async function readFrame() {
+        while (!buffer.includes("\n\n")) {
+          const { value, done } = await reader.read();
+          assert.equal(done, false, "the event stream should remain open");
+          buffer += value;
+        }
+        const end = buffer.indexOf("\n\n");
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        return frame;
+      }
+      assert.equal(await readFrame(), ": connected");
+      return readFrame;
+    }
+
+    const readGroupA = await connect(groupA, b);
+    const readGroupB = await connect(groupB, a);
+    const silence = Symbol("no event");
+    const interval = { startsAt: "2027-02-23T15:00:00.000Z", endsAt: "2027-02-23T16:00:00.000Z" };
+    await propose(groupA, a, { ...interval, endsAt: interval.startsAt }, 400);
+    const nextGroupA = readGroupA();
+    assert.equal(await Promise.race([nextGroupA, delay(120, silence)]), silence);
+
+    const meeting = await propose(groupA, a, interval);
+    assert.equal(await nextGroupA, 'event: calendar.changed\ndata: {"change":"meeting"}');
+    assert.deepEqual((await read(groupA, b, "2027-02-22")).meetingSlots, [meeting]);
+    assert.equal(await Promise.race([readGroupB(), delay(120, silence)]), silence);
   });
 
   await t.test("serializes first submissions and replacements while preserving different members' writes", async () => {

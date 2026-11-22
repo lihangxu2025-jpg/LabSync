@@ -2,6 +2,7 @@ import { Router, json, type ErrorRequestHandler } from "express";
 import { authBaseURL } from "../auth.js";
 import { requireProjectMember, type ProjectHandler } from "../project-access.js";
 import { parseCandidateQuery } from "./candidates.js";
+import { publishMeetingChange, subscribeToCalendar } from "./events.js";
 import { createMeetingSlot, readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
 import { CalendarInputError, parseAvailability, parseCalendarWeek, parseTimeInterval } from "./time.js";
 
@@ -45,6 +46,7 @@ const postMeeting: ProjectHandler = async (request, response) => {
     return;
   }
   response.status(201).json(meeting);
+  publishMeetingChange(projectId);
 };
 
 /**
@@ -110,6 +112,7 @@ const handleCalendarError: ErrorRequestHandler = (error, _request, response, nex
 };
 
 export const calendarRouter = Router();
+calendarRouter.get("/:projectId/events", requireProjectMember, subscribeToCalendar);
 calendarRouter.get("/:projectId/calendar", requireProjectMember, getCalendar);
 calendarRouter.get("/:projectId/calendar/candidates", requireProjectMember, getCandidates);
 calendarRouter.put("/:projectId/calendar/availability", requireProjectMember, requireCalendarOrigin, json(), putAvailability);

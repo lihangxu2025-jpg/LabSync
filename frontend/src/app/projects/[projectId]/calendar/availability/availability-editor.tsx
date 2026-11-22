@@ -190,6 +190,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [members, setMembers] = useState<CalendarMember[]>([]);
   const [availability, setAvailability] = useState<CalendarInterval[]>([]);
   const [meetingSlots, setMeetingSlots] = useState<MeetingSlot[]>([]);
+  const [meetingRefresh, setMeetingRefresh] = useState(0);
   const [meetingDrafts, setMeetingDrafts] = useState<Record<string, TimeRange>>({});
   const [meetingSave, setMeetingSave] = useState<{ state: SaveState; message: string }>({ state: "idle", message: "" });
   const [currentUserId, setCurrentUserId] = useState("");
@@ -205,7 +206,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [message, setMessage] = useState("");
   const drag = useRef<CalendarDrag | null>(null);
   const meetingStartInput = useRef<HTMLInputElement>(null);
-  const calendarPath = `/api/projects/${encodeURIComponent(projectId)}/calendar`;
+  const meetingReads = useRef({ started: 0, applied: 0 });
+  const projectPath = `/api/projects/${encodeURIComponent(projectId)}`;
+  const calendarPath = `${projectPath}/calendar`;
   const calendarWeekPath = `${calendarPath}?weekStart=${weekStart}`;
   const activeViewKey = `${projectId}|${weekStart}`;
   const activeViewKeyRef = useRef(activeViewKey);
@@ -227,13 +230,22 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const validMeetingRange = hasMeetingRange && draftStart < draftEnd;
   const saving = saveState === "saving" || meetingSave.state === "saving";
 
+  // A slower read must not replace proposals loaded by a later read or confirmed by a write.
+  // 较慢的读取结果不能覆盖后续读取或写入确认的会议。
+  const applyMeetingSlots = useCallback((sequence: number, meetings: MeetingSlot[]) => {
+    if (sequence < meetingReads.current.applied) return;
+    meetingReads.current.applied = sequence;
+    setMeetingSlots(meetings);
+  }, []);
+
   const loadCalendar = useCallback(async (
     signal?: AbortSignal,
     requestedWeek = weekStart,
     afterSave = false,
   ): Promise<boolean> => {
+    const meetingRead = ++meetingReads.current.started;
     const requestKey = `${projectId}|${requestedWeek}`;
-    const isCurrentView = () => activeViewKeyRef.current === requestKey;
+    const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === requestKey;
     if (isCurrentView()) {
       setLoadState("loading");
       if (!afterSave) {
@@ -265,27 +277,68 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setCurrentUserId(userId);
       setMembers(calendar.members);
       setAvailability(calendar.availability);
-      setMeetingSlots(calendar.meetingSlots);
+      applyMeetingSlots(meetingRead, calendar.meetingSlots);
       setSelected(cellsFromIntervals(requestedWeek, calendar.availability.filter((interval) => interval.userId === userId)));
       setVisibleMemberIds((current) => current === null ? rosterIds : current.filter((id) => rosterIds.includes(id)));
       setCalendarRevision((revision) => revision + 1);
       setLoadState("ready");
       return true;
     } catch (error) {
-      if (signal?.aborted || !isCurrentView()) return false;
+      if (!isCurrentView()) return false;
       const detail = error instanceof Error ? error.message : "Could not load availability.";
+      setCurrentUserId("");
       setLoadState("error");
       if (afterSave) setSaveState("error");
       setMessage(afterSave ? `Availability was saved, but the calendar could not be refreshed. ${detail}` : detail);
       return false;
     }
-  }, [calendarPath, projectId, weekStart]);
+  }, [applyMeetingSlots, calendarPath, projectId, weekStart]);
 
   useEffect(() => {
     const controller = new AbortController();
     void loadCalendar(controller.signal, weekStart);
     return () => controller.abort();
   }, [loadCalendar, weekStart]);
+
+  const refreshMeetingSlots = useCallback(async (signal?: AbortSignal) => {
+    const sequence = ++meetingReads.current.started;
+    const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === activeViewKey;
+    try {
+      const response = await fetch(calendarWeekPath, { cache: "no-store", signal });
+      if (!isCurrentView()) return false;
+      if (response.status === 401 || response.status === 403) {
+        setCurrentUserId("");
+        setMessage(responseMessage(response.status, "Could not refresh meetings."));
+        setLoadState("error");
+        return false;
+      }
+      if (!response.ok) return false;
+      const calendar = (await response.json()) as CalendarResponse;
+      if (!isCurrentView()) return false;
+      applyMeetingSlots(sequence, calendar.meetingSlots);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [activeViewKey, applyMeetingSlots, calendarWeekPath]);
+
+  useEffect(() => {
+    if (!currentUserId) return;
+    const stream = new EventSource(`${projectPath}/events`);
+    const requestRefresh = () => setMeetingRefresh((current) => current + 1);
+    // The initial connection and reconnects both close gaps where events could have been missed.
+    // 首次连上和每次重连都补读，取回断开期间的会议记录。
+    stream.addEventListener("open", requestRefresh);
+    stream.addEventListener("calendar.changed", requestRefresh);
+    return () => stream.close();
+  }, [currentUserId, projectPath]);
+
+  useEffect(() => {
+    if (meetingRefresh === 0 || loadState !== "ready") return;
+    const controller = new AbortController();
+    void refreshMeetingSlots(controller.signal);
+    return () => controller.abort();
+  }, [loadState, meetingRefresh, refreshMeetingSlots]);
 
   useEffect(() => {
     if (loadState !== "ready" || visibleMemberIds === null) return;
@@ -510,7 +563,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       }
       const meeting = (await response.json()) as MeetingSlot;
       if (activeViewKeyRef.current !== saveViewKey) return;
-      setMeetingSlots((current) => [...current, meeting].sort((left, right) => left.startsAt.localeCompare(right.startsAt)));
+      meetingReads.current.applied = ++meetingReads.current.started;
+      setMeetingSlots((current) => current.some(({ id }) => id === meeting.id)
+        ? current
+        : [...current, meeting].sort((left, right) => left.startsAt.localeCompare(right.startsAt)));
       setMeetingDrafts((current) => ({ ...current, [weekStart]: emptyMeetingDraft }));
     } catch (error) {
       if (activeViewKeyRef.current === saveViewKey) {
@@ -519,19 +575,12 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       return;
     }
 
-    // Refresh the shared proposals while keeping the availability selection on screen.
-    try {
-      const response = await fetch(calendarWeekPath, { cache: "no-store" });
-      if (!response.ok) throw new Error("Could not refresh meetings.");
-      const calendar = (await response.json()) as CalendarResponse;
-      if (activeViewKeyRef.current !== saveViewKey) return;
-      setMeetingSlots(calendar.meetingSlots);
-      setMeetingSave({ state: "saved", message: "Proposed meeting saved." });
-    } catch {
-      if (activeViewKeyRef.current === saveViewKey) {
-        setMeetingSave({ state: "saved", message: "Proposed meeting saved. Reload the calendar to see other recent proposals." });
-      }
-    }
+    const refreshed = await refreshMeetingSlots();
+    if (activeViewKeyRef.current !== saveViewKey) return;
+    setMeetingSave({
+      state: "saved",
+      message: refreshed ? "Proposed meeting saved." : "Proposed meeting saved. Reload the calendar to see other recent proposals.",
+    });
   }
 
   const submittedCount = members.filter((member) => member.hasSubmitted).length;
