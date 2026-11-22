@@ -3,7 +3,7 @@ import { authBaseURL } from "../auth.js";
 import { requireProjectMember, type ProjectHandler } from "../project-access.js";
 import { parseCandidateQuery } from "./candidates.js";
 import { publishMeetingChange, subscribeToCalendar } from "./events.js";
-import { createMeetingSlot, readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
+import { cancelMeetingSlot, createMeetingSlot, readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
 import { CalendarInputError, parseAvailability, parseCalendarWeek, parseTimeInterval } from "./time.js";
 
 /**
@@ -47,6 +47,25 @@ const postMeeting: ProjectHandler = async (request, response) => {
   }
   response.status(201).json(meeting);
   publishMeetingChange(projectId);
+};
+
+/**
+ * Cancel a proposed meeting owned by the authorized project member.
+ * 取消当前已授权项目成员提出的会议。
+ */
+const deleteMeeting: ProjectHandler<{ meetingId: string }> = async (request, response) => {
+  const { projectId, userId } = response.locals.projectAccess;
+  const result = await cancelMeetingSlot(projectId, userId, request.params.meetingId);
+  if (result === "not-found") {
+    response.status(404).json({ error: "Proposed meeting not found in this project." });
+    return;
+  }
+  if (result === "forbidden") {
+    response.status(403).json({ error: "Only a current project member who proposed the meeting can cancel it." });
+    return;
+  }
+  response.status(204).end();
+  if (result === "cancelled") publishMeetingChange(projectId);
 };
 
 /**
@@ -117,4 +136,5 @@ calendarRouter.get("/:projectId/calendar", requireProjectMember, getCalendar);
 calendarRouter.get("/:projectId/calendar/candidates", requireProjectMember, getCandidates);
 calendarRouter.put("/:projectId/calendar/availability", requireProjectMember, requireCalendarOrigin, json(), putAvailability);
 calendarRouter.post("/:projectId/calendar/meetings", requireProjectMember, requireCalendarOrigin, json(), postMeeting);
+calendarRouter.delete("/:projectId/calendar/meetings/:meetingId", requireProjectMember, requireCalendarOrigin, deleteMeeting);
 calendarRouter.use(handleCalendarError);

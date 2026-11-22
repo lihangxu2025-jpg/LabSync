@@ -18,6 +18,8 @@ const prismaCli = join(dirname(fileURLToPath(import.meta.resolve("prisma/package
 const runFile = promisify(execFile);
 const loopback = "127.0.0.1";
 const initialMigration = "20261110000000_create_project";
+const calendarFoundationMigration = "20261114000000_add_calendar_foundation";
+const meetingCancellationMigration = "20261122000000_add_meeting_cancellation";
 
 /**
  * Release test resources in reverse order, even when one cleanup fails.
@@ -190,7 +192,8 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
       const { rows } = await db.query('SELECT "migration_name" FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL');
       const applied = rows.map(({ migration_name }) => migration_name);
       assert.ok(applied.includes(initialMigration));
-      assert.ok(applied.includes("20261114000000_add_calendar_foundation"));
+      assert.ok(applied.includes(calendarFoundationMigration));
+      assert.ok(applied.includes(meetingCancellationMigration));
     });
 
     await t.test("upgrades the scaffold and protects project data", async (upgrade) => {
@@ -209,10 +212,24 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
         await prismaCommand(databaseUrl, "db", "seed");
         const { rows: [project] } = await db.query('SELECT * FROM "Project" WHERE "slug" = $1', ["labsync-demo"]);
         assert.ok(project);
+
+        const calendarBaseline = await readFile(join(backendDir, "prisma/migrations", calendarFoundationMigration, "migration.sql"), "utf8");
+        await db.query(calendarBaseline);
+        await prismaCommand(databaseUrl, "migrate", "resolve", "--applied", calendarFoundationMigration);
+        await db.query(`INSERT INTO "user" (id, name, email, "updatedAt")
+                        VALUES ('legacy-proposer', 'Legacy Proposer', 'legacy@example.test', now())`);
+        const { rows: [legacyMeeting] } = await db.query(`
+          INSERT INTO "MeetingSlot" (id, "projectId", "createdBy", "startsAt", "endsAt")
+          VALUES ('legacy-meeting', $1, 'legacy-proposer', '2026-11-02T15:00:00Z', '2026-11-02T16:00:00Z')
+          RETURNING *
+        `, [project.id]);
+
         await prismaCommand(databaseUrl, "migrate", "deploy");
         await prismaCommand(databaseUrl, "migrate", "deploy");
         const { rows } = await db.query('SELECT * FROM "Project" WHERE "slug" = $1', [project.slug]);
         assert.deepEqual(rows, [project]);
+        const { rows: existingMeetings } = await db.query('SELECT * FROM "MeetingSlot" WHERE id = $1', [legacyMeeting.id]);
+        assert.deepEqual(existingMeetings, [{ ...legacyMeeting, cancelledAt: null }]);
       });
 
       const origin = await startWebStack(onCleanup, databaseUrl);

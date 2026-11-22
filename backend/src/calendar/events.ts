@@ -14,8 +14,8 @@ function send(response: Response, frame: string) {
 }
 
 /**
- * Broadcast only after a proposed meeting has been committed.
- * 拟议会议提交到数据库后才广播给同组成员。
+ * Broadcast after a meeting creation or cancellation commits.
+ * 会议新建或取消提交到数据库后广播给同组成员。
  */
 export function publishMeetingChange(projectId: string) {
   for (const response of subscriptions.get(projectId) ?? []) {

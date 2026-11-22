@@ -47,6 +47,29 @@ export function createMeetingSlot(projectId: string, userId: string, interval: T
 }
 
 /**
+ * Record the first cancellation requested by the proposer while they are a project member.
+ * 仅当提出者仍是项目成员时，记录其首次取消请求。
+ */
+export function cancelMeetingSlot(projectId: string, userId: string, meetingId: string) {
+  return prisma.$transaction(async (tx) => {
+    if (!(await lockProjectMembership(tx, projectId, userId))) return "forbidden";
+
+    const { count } = await tx.meetingSlot.updateMany({
+      where: { id: meetingId, projectId, createdBy: userId, cancelledAt: null },
+      data: { cancelledAt: new Date() },
+    });
+    if (count) return "cancelled";
+
+    const meeting = await tx.meetingSlot.findUnique({
+      where: { id: meetingId, projectId },
+      select: { createdBy: true },
+    });
+    if (!meeting) return "not-found";
+    return meeting.createdBy === userId ? "already-cancelled" : "forbidden";
+  }, { isolationLevel: "ReadCommitted" });
+}
+
+/**
  * Replace one member's weekly availability in a single database transaction.
  * 在同一个数据库事务中替换某位成员的整周空闲区间。
  */
@@ -122,10 +145,10 @@ export async function readCalendar(projectId: string, userId: string, week: Cale
     const snapshot = await readWeekSnapshot(tx, projectId, userId, week);
     if (!snapshot) return null;
 
-    // Use half-open overlap and return the original meeting times for display.
-    // 按左闭右开的边界查找相交会议，并返回其原始起止时间供前端显示。
+    // Use half-open overlap to find active meetings and return their original times.
+    // 按左闭右开的边界查找相交且有效的会议，并返回其原始起止时间。
     const meetings = await tx.meetingSlot.findMany({
-      where: { projectId, startsAt: { lt: week.endsAt }, endsAt: { gt: week.startsAt } },
+      where: { projectId, cancelledAt: null, startsAt: { lt: week.endsAt }, endsAt: { gt: week.startsAt } },
       orderBy: [{ startsAt: "asc" }, { id: "asc" }],
       select: meetingSlotSelect,
     });

@@ -31,6 +31,10 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     });
     assert.equal(response.status, status);
     assert.equal(response.headers.get("cache-control"), "no-store");
+    if (status === 204) {
+      assert.equal(await response.text(), "");
+      return;
+    }
     const result = await response.json();
     if (status >= 400) assert.equal(typeof result.error, "string");
     return result;
@@ -52,6 +56,11 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       method: "POST",
       headers: { "content-type": "application/json", ...(requestOrigin ? { Origin: requestOrigin } : {}) },
       body: JSON.stringify(interval),
+    });
+  const cancel = (projectId, user, meetingId, status = 204, requestOrigin = origin) =>
+    request(projectId, `/meetings/${encodeURIComponent(meetingId)}`, user, status, {
+      method: "DELETE",
+      headers: requestOrigin ? { Origin: requestOrigin } : {},
     });
 
   await t.test("stores each member's weekly availability and distinguishes empty from unsubmitted", async () => {
@@ -243,6 +252,40 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.deepEqual((await read(groupA, b, "2027-02-15")).meetingSlots, [crossing, after]);
   });
 
+  await t.test("only the proposer can cancel a meeting, and the cancellation hides it across weeks", async () => {
+    const interval = { startsAt: "2027-03-01T04:30:00.000Z", endsAt: "2027-03-01T05:30:00.000Z" };
+    const meeting = await propose(groupA, a, interval);
+
+    await cancel(groupA, undefined, meeting.id, 401);
+    await cancel(groupA, b, meeting.id, 403);
+    await cancel(groupB, b, meeting.id, 403);
+    await cancel(groupB, a, meeting.id, 404);
+    await cancel(groupA, a, "missing-meeting", 404);
+    await cancel(groupA, a, meeting.id, 403, "https://untrusted.example");
+    await cancel(groupA, a, meeting.id, 403, null);
+    assert.deepEqual((await read(groupA, b, "2027-02-22")).meetingSlots, [meeting]);
+    assert.deepEqual((await read(groupA, b, "2027-03-01")).meetingSlots, [meeting]);
+
+    await cancel(groupA, a, meeting.id);
+    assert.deepEqual((await read(groupA, b, "2027-02-22")).meetingSlots, []);
+    assert.deepEqual((await read(groupA, b, "2027-03-01")).meetingSlots, []);
+
+    const savedMeeting = async () => {
+      const { rows: [record] } = await db.query(
+        'SELECT "createdBy", "startsAt", "endsAt", "cancelledAt" FROM "MeetingSlot" WHERE id = $1',
+        [meeting.id],
+      );
+      return record;
+    };
+    const cancelled = await savedMeeting();
+    assert.equal(cancelled.createdBy, a.userId);
+    assert.equal(cancelled.startsAt.toISOString(), interval.startsAt);
+    assert.equal(cancelled.endsAt.toISOString(), interval.endsAt);
+    assert.ok(cancelled.cancelledAt instanceof Date);
+    await cancel(groupA, a, meeting.id);
+    assert.deepEqual(await savedMeeting(), cancelled);
+  });
+
   await t.test("publishes committed meeting changes to members of the same project over SSE", async (live) => {
     const requestEvents = (projectId, user, signal = AbortSignal.timeout(10_000)) =>
       fetch(`${origin}/api/projects/${projectId}/events`, {
@@ -278,15 +321,28 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     const readGroupA = await connect(groupA, b);
     const readGroupB = await connect(groupB, a);
     const silence = Symbol("no event");
-    const interval = { startsAt: "2027-02-23T15:00:00.000Z", endsAt: "2027-02-23T16:00:00.000Z" };
+    const week = "2027-03-01";
+    const interval = { startsAt: "2027-03-02T15:00:00.000Z", endsAt: "2027-03-02T16:00:00.000Z" };
     await propose(groupA, a, { ...interval, endsAt: interval.startsAt }, 400);
     const nextGroupA = readGroupA();
     assert.equal(await Promise.race([nextGroupA, delay(120, silence)]), silence);
 
     const meeting = await propose(groupA, a, interval);
-    assert.equal(await nextGroupA, 'event: calendar.changed\ndata: {"change":"meeting"}');
-    assert.deepEqual((await read(groupA, b, "2027-02-22")).meetingSlots, [meeting]);
-    assert.equal(await Promise.race([readGroupB(), delay(120, silence)]), silence);
+    const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}';
+    assert.equal(await nextGroupA, meetingChanged);
+    assert.deepEqual((await read(groupA, b, week)).meetingSlots, [meeting]);
+
+    await cancel(groupA, b, meeting.id, 403);
+    const nextCancellation = readGroupA();
+    assert.equal(await Promise.race([nextCancellation, delay(120, silence)]), silence);
+    await Promise.all([cancel(groupA, a, meeting.id), cancel(groupA, a, meeting.id)]);
+    assert.equal(await nextCancellation, meetingChanged);
+    assert.deepEqual((await read(groupA, b, week)).meetingSlots, []);
+    const noMoreEvents = await Promise.all([
+      Promise.race([readGroupA(), delay(120, silence)]),
+      Promise.race([readGroupB(), delay(120, silence)]),
+    ]);
+    assert.deepEqual(noMoreEvents, [silence, silence]);
   });
 
   await t.test("serializes first submissions and replacements while preserving different members' writes", async () => {
