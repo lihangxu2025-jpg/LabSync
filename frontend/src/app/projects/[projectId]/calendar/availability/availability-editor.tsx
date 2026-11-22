@@ -34,12 +34,15 @@ type Candidate = {
 };
 type CandidatesResponse = { inviteeIds: string[]; hasFullAttendance: boolean; candidates: Candidate[] };
 type SessionResponse = { user?: { id?: string } };
-type CandidateCell = {
+type CandidateMarker = {
   rank: number;
-  startsHere: boolean;
   fullAttendance: boolean;
   availableCount: number;
   inviteeCount: number;
+};
+type CandidateCell = {
+  highlight: CandidateMarker;
+  starts: CandidateMarker[];
 };
 
 function formatDate(date: Date) {
@@ -178,20 +181,33 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [message, setMessage] = useState("");
   const dragValue = useRef<boolean | null>(null);
+  const activeViewKey = `${projectId}|${weekStart}`;
+  const activeViewKeyRef = useRef(activeViewKey);
+  activeViewKeyRef.current = activeViewKey;
 
   const dates = useMemo(
     () => Array.from({ length: DAYS_PER_WEEK }, (_, index) => addDays(weekStart, index)),
     [weekStart],
   );
 
-  const loadCalendar = useCallback(async (signal?: AbortSignal) => {
-    setLoadState("loading");
-    setSaveState("idle");
-    setMessage("");
+  const loadCalendar = useCallback(async (
+    signal?: AbortSignal,
+    requestedWeek = weekStart,
+    afterSave = false,
+  ): Promise<boolean> => {
+    const requestKey = `${projectId}|${requestedWeek}`;
+    const isCurrentView = () => activeViewKeyRef.current === requestKey;
+    if (isCurrentView()) {
+      setLoadState("loading");
+      if (!afterSave) {
+        setSaveState("idle");
+        setMessage("");
+      }
+    }
     try {
       const [sessionResponse, calendarResponse] = await Promise.all([
         fetch("/api/auth/get-session", { cache: "no-store", signal }),
-        fetch(`/api/projects/${encodeURIComponent(projectId)}/calendar?weekStart=${weekStart}`, {
+        fetch(`/api/projects/${encodeURIComponent(projectId)}/calendar?weekStart=${requestedWeek}`, {
           cache: "no-store",
           signal,
         }),
@@ -206,27 +222,32 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       const userId = session?.user?.id;
       if (!userId) throw new Error("Please sign in before editing availability.");
       if (calendar.timeZone !== TIME_ZONE) throw new Error(`Unsupported calendar time zone: ${calendar.timeZone}`);
+      if (!isCurrentView()) return false;
 
       const rosterIds = calendar.members.map((member) => member.userId);
       setCurrentUserId(userId);
       setMembers(calendar.members);
       setAvailability(calendar.availability);
-      setSelected(cellsFromIntervals(weekStart, calendar.availability.filter((interval) => interval.userId === userId)));
+      setSelected(cellsFromIntervals(requestedWeek, calendar.availability.filter((interval) => interval.userId === userId)));
       setVisibleMemberIds((current) => current === null ? rosterIds : current.filter((id) => rosterIds.includes(id)));
       setCalendarRevision((revision) => revision + 1);
       setLoadState("ready");
+      return true;
     } catch (error) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || !isCurrentView()) return false;
+      const detail = error instanceof Error ? error.message : "Could not load availability.";
       setLoadState("error");
-      setMessage(error instanceof Error ? error.message : "Could not load availability.");
+      if (afterSave) setSaveState("error");
+      setMessage(afterSave ? `Availability was saved, but the calendar could not be refreshed. ${detail}` : detail);
+      return false;
     }
   }, [projectId, weekStart]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadCalendar(controller.signal);
+    void loadCalendar(controller.signal, weekStart);
     return () => controller.abort();
-  }, [loadCalendar]);
+  }, [loadCalendar, weekStart]);
 
   useEffect(() => {
     if (loadState !== "ready" || visibleMemberIds === null) return;
@@ -303,20 +324,24 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const candidateByCell = useMemo(() => {
     const result = new Map<number, CandidateCell>();
     candidates.forEach((candidate, candidateIndex) => {
-      const rank = candidateIndex + 1;
+      const marker: CandidateMarker = {
+        rank: candidateIndex + 1,
+        fullAttendance: candidate.fullAttendance,
+        availableCount: candidate.availableUserIds.length,
+        inviteeCount: candidate.availableUserIds.length + candidate.unavailableUserIds.length,
+      };
       for (let index = 0; index < WEEK_CELLS; index += 1) {
         const cellStart = Date.parse(cellBoundaryToIso(weekStart, index));
         const cellEnd = Date.parse(cellBoundaryToIso(weekStart, index + 1));
         const startsAt = Date.parse(candidate.startsAt);
         const endsAt = Date.parse(candidate.endsAt);
-        if (cellStart >= startsAt && cellEnd <= endsAt && !result.has(index)) {
-          result.set(index, {
-            rank,
-            startsHere: cellStart === startsAt,
-            fullAttendance: candidate.fullAttendance,
-            availableCount: candidate.availableUserIds.length,
-            inviteeCount: candidate.availableUserIds.length + candidate.unavailableUserIds.length,
-          });
+        if (cellStart >= startsAt && cellEnd <= endsAt) {
+          const current = result.get(index);
+          if (current) {
+            if (cellStart === startsAt) current.starts.push(marker);
+          } else {
+            result.set(index, { highlight: marker, starts: cellStart === startsAt ? [marker] : [] });
+          }
         }
       }
     });
@@ -351,23 +376,29 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }
 
   async function saveAvailability() {
+    const savedWeek = weekStart;
+    const saveViewKey = `${projectId}|${savedWeek}`;
+    const intervals = intervalsFromCells(savedWeek, selected);
     setSaveState("saving");
     setMessage("");
     try {
       const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/calendar/availability`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ weekStart, intervals: intervalsFromCells(weekStart, selected) }),
+        body: JSON.stringify({ weekStart: savedWeek, intervals }),
       });
       const payload = (await response.json().catch(() => null)) as { error?: string } | null;
       if (!response.ok) {
         throw new Error(responseMessage(response.status, payload?.error ?? "Could not save availability."));
       }
-      const savedMessage = selected.size === 0 ? "Saved: no availability this week." : "Availability saved.";
-      await loadCalendar();
+      if (activeViewKeyRef.current !== saveViewKey) return;
+      const savedMessage = intervals.length === 0 ? "Saved: no availability this week." : "Availability saved.";
+      const refreshed = await loadCalendar(undefined, savedWeek, true);
+      if (!refreshed || activeViewKeyRef.current !== saveViewKey) return;
       setSaveState("saved");
       setMessage(savedMessage);
     } catch (error) {
+      if (activeViewKeyRef.current !== saveViewKey) return;
       setSaveState("error");
       setMessage(error instanceof Error ? error.message : "Could not save availability.");
     }
@@ -375,6 +406,17 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   const submittedCount = members.filter((member) => member.hasSubmitted).length;
   const visibleCount = visibleMemberIds?.length ?? 0;
+  const detailsQuery = new URLSearchParams({
+    weekStart,
+    durationMinutes: String(duration),
+  });
+  const selectedForDetails = [...(visibleMemberIds ?? [])].sort();
+  const wholeRoster = members.map((member) => member.userId).sort();
+  if (selectedForDetails.length !== wholeRoster.length ||
+      selectedForDetails.some((userId, index) => userId !== wholeRoster[index])) {
+    detailsQuery.set("userIds", selectedForDetails.join(","));
+  }
+  const detailsHref = `/projects/${encodeURIComponent(projectId)}/calendar/results?${detailsQuery}`;
 
   return (
     <main className="mx-auto max-w-[1600px] px-4 py-8 sm:px-6">
@@ -409,7 +451,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         {loadState === "error" && (
           <div className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4 text-red-800" role="alert">
             <p>{message}</p>
-            <button type="button" className="mt-2 font-medium underline" onClick={() => void loadCalendar()}>Try again</button>
+            <button type="button" className="mt-2 font-medium underline"
+              onClick={() => void loadCalendar(undefined, weekStart)}>Try again</button>
           </div>
         )}
 
@@ -465,7 +508,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
               <section className="border-t border-slate-200 pt-4" aria-live="polite">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-semibold">Suggested times</h2>
-                  <Link href={`/projects/${encodeURIComponent(projectId)}/calendar/results?weekStart=${weekStart}`}
+                  <Link href={detailsHref}
                     className="text-xs font-medium text-blue-700 hover:underline">Details</Link>
                 </div>
                 {visibleCount === 0 && <p className="mt-2 text-sm text-amber-800">Select at least one member.</p>}
@@ -527,7 +570,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                       {dates.map((date, dayIndex) => {
                         const index = dayIndex * CELLS_PER_DAY + cell;
                         const active = selected.has(index);
-                        const candidate = candidateByCell.get(index);
+                        const candidateCell = candidateByCell.get(index);
+                        const candidate = candidateCell?.highlight;
+                        const startMarker = candidateCell?.starts[0];
                         const availableMembers = otherAvailabilityByCell.get(index) ?? [];
                         const label = `${date} ${timeLabel(cell)}–${timeLabel(cell + 1)}`;
                         const candidateLabel = candidate
@@ -560,9 +605,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                                 setCell(index, !selected.has(index));
                               }
                             }}>
-                            {candidate?.startsHere && (
+                            {startMarker && (
                               <span className={`pointer-events-none absolute left-1 top-0.5 text-[9px] font-bold ${active ? "text-white" : "text-slate-800"}`}>
-                                #{candidate.rank} {candidate.availableCount}/{candidate.inviteeCount}
+                                #{startMarker.rank} {startMarker.availableCount}/{startMarker.inviteeCount}
                               </span>
                             )}
                             {availableMembers.length > 0 && (

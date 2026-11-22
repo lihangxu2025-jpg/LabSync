@@ -32,6 +32,11 @@ type CandidatesResponse = { inviteeIds: string[]; members: Member[]; hasFullAtte
 const durations = [30, 60, 90] as const;
 type Duration = (typeof durations)[number];
 
+function initialDuration(value: string | null): Duration {
+  const parsed = Number(value);
+  return durations.includes(parsed as Duration) ? parsed as Duration : 60;
+}
+
 /**
  * "all" queries the whole roster by omitting userIds. "custom" sends exactly the listed IDs,
  * so clearing every box is a distinct state rather than a silent fallback to the whole group.
@@ -81,8 +86,12 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
   const searchParams = useSearchParams();
   const urlWeekStart = parseMonday(searchParams.get("weekStart"));
   const weekStart = urlWeekStart ?? defaultWeekStart;
-  const [duration, setDuration] = useState<Duration>(60);
-  const [selection, setSelection] = useState<Selection>({ mode: "all" });
+  const [duration, setDuration] = useState<Duration>(() => initialDuration(searchParams.get("durationMinutes")));
+  const [selection, setSelection] = useState<Selection>(() => {
+    if (!searchParams.has("userIds")) return { mode: "all" };
+    const ids = [...new Set((searchParams.get("userIds") ?? "").split(",").filter(Boolean))].sort();
+    return { mode: "custom", ids };
+  });
   // Names for the member checkboxes. The page is keyed by project, so these always belong to this project.
   // They are cleared on 401 or 403 so that names never outlive the access that revealed them.
   // 成员复选框使用的姓名。页面按项目设置 key，因此这些姓名始终属于当前项目。
