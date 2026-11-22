@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { groupCandidateMembers, type AttendanceGroup, type MemberStatus } from "@/lib/candidate-attendance";
 import {
   formatMeetingRange,
   formatWeekRange,
@@ -13,10 +14,12 @@ import {
 } from "@/lib/toronto-time";
 
 /**
- * Fields read from GET /calendar and GET /calendar/candidates.
- * 从 GET /calendar 和 GET /calendar/candidates 读取的字段。
+ * Fields read from GET /calendar/candidates. One response carries the ranking and the whole roster's
+ * reply status from the same database snapshot, so the page needs no separate GET /calendar.
+ * 从 GET /calendar/candidates 读取的字段。同一份响应包含排序结果和全组回复状态，二者来自同一数据库快照，
+ * 因此页面不再单独请求 GET /calendar。
  */
-type Member = { userId: string; name: string; hasSubmitted: boolean };
+type Member = MemberStatus;
 type Candidate = {
   startsAt: string;
   endsAt: string;
@@ -24,7 +27,7 @@ type Candidate = {
   unavailableUserIds: string[];
   fullAttendance: boolean;
 };
-type CandidatesResponse = { inviteeIds: string[]; hasFullAttendance: boolean; candidates: Candidate[] };
+type CandidatesResponse = { inviteeIds: string[]; members: Member[]; hasFullAttendance: boolean; candidates: Candidate[] };
 
 const durations = [30, 60, 90] as const;
 type Duration = (typeof durations)[number];
@@ -44,7 +47,7 @@ type Selection = { mode: "all" } | { mode: "custom"; ids: string[] };
  * 因此较慢的旧响应不会覆盖新结果。
  */
 type ViewState =
-  | { key: string; status: "ready"; members: Member[]; results: CandidatesResponse }
+  | { key: string; status: "ready"; results: CandidatesResponse }
   | { key: string; status: "unauthorized" }
   | { key: string; status: "forbidden" }
   | { key: string; status: "error"; message: string };
@@ -119,16 +122,14 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
     const query = new URLSearchParams({ weekStart, durationMinutes: String(duration) });
     if (selection.mode === "custom") query.set("userIds", selection.ids.join(","));
 
-    // Load the roster and the candidates for the same week together, so names and reply status
-    // always come from the same week as the attendance they describe.
-    // 同时读取同一周的成员名单和候选，确保姓名、回复状态与出席情况来自同一周。
-    Promise.all([
-      getJson<{ members: Member[] }>(`${base}?${new URLSearchParams({ weekStart })}`, controller.signal),
-      getJson<CandidatesResponse>(`${base}/candidates?${query}`, controller.signal),
-    ]).then(([calendar, results]) => {
+    // One request returns the candidates and the whole roster's reply status from the same snapshot,
+    // even when only some members are invited. The cards read status only from this response.
+    // 一次请求返回候选和全组回复状态，二者来自同一快照，即使只邀请了部分成员也包含全组。
+    // 结果卡片只从这份响应读取回复状态。
+    getJson<CandidatesResponse>(`${base}/candidates?${query}`, controller.signal).then((results) => {
       if (controller.signal.aborted) return;
-      setRoster(calendar.members);
-      setView({ key, status: "ready", members: calendar.members, results });
+      setRoster(results.members);
+      setView({ key, status: "ready", results });
     }, (error: unknown) => {
       if (controller.signal.aborted) return;
       if (error instanceof RequestError && (error.status === 401 || error.status === 403)) {
@@ -231,7 +232,7 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
                       // Reply status is week-specific, so show it only when it belongs to the current filters.
                       // 回复状态与周次相关，仅在与当前筛选一致时显示。
                       const status = current?.status === "ready"
-                        ? current.members.find(({ userId }) => userId === member.userId)
+                        ? current.results.members.find(({ userId }) => userId === member.userId)
                         : undefined;
                       return (
                         <li key={member.userId}>
@@ -290,16 +291,10 @@ function Results({ noneSelected, current, onRetry }: {
     );
   }
 
-  const { members, results } = current;
+  const { results } = current;
   if (results.candidates.length === 0) {
     return <p className="mt-3 text-slate-600">No meeting times found for this duration.</p>;
   }
-
-  // Show names in roster order (alphabetical) rather than ID order.
-  // 按成员名单顺序（按姓名排序）显示，而不是按 ID 顺序。
-  const byId = new Map(members.map((member) => [member.userId, member]));
-  const ordered = (ids: string[]) => members.filter(({ userId }) => ids.includes(userId))
-    .concat(ids.filter((id) => !byId.has(id)).map((id) => ({ userId: id, name: "Unknown member", hasSubmitted: true })));
 
   return (
     <>
@@ -315,9 +310,9 @@ function Results({ noneSelected, current, onRetry }: {
       <ol className="mt-4 space-y-3">
         {results.candidates.map((candidate, index) => {
           const { day, time } = formatMeetingRange(candidate.startsAt, candidate.endsAt);
-          const unavailable = ordered(candidate.unavailableUserIds);
-          const declined = unavailable.filter((member) => member.hasSubmitted);
-          const pending = unavailable.filter((member) => !member.hasSubmitted);
+          // Explain attendance with the reply status from the same response as this candidate.
+          // 用与该候选同一份响应中的回复状态解释出席情况。
+          const groups = groupCandidateMembers(candidate, results.members);
           return (
             <li key={candidate.startsAt}>
               <Card className={cn("border-slate-200", candidate.fullAttendance && "border-emerald-400 ring-1 ring-emerald-200")}>
@@ -339,9 +334,7 @@ function Results({ noneSelected, current, onRetry }: {
                       )}
                     </div>
                   </div>
-                  <MemberGroup label="Can attend the full meeting" members={ordered(candidate.availableUserIds)} tone="text-emerald-800" />
-                  <MemberGroup label="Unavailable for this time" members={declined} tone="text-slate-700" />
-                  <MemberGroup label="Not yet replied" members={pending} tone="text-amber-800" />
+                  {groups.map((group) => <MemberGroup key={group.kind} group={group} />)}
                 </CardContent>
               </Card>
             </li>
@@ -352,11 +345,17 @@ function Results({ noneSelected, current, onRetry }: {
   );
 }
 
-function MemberGroup({ label, members, tone }: { label: string; members: Member[]; tone: string }) {
+const groupTones: Record<AttendanceGroup["kind"], string> = {
+  available: "text-emerald-800",
+  unavailable: "text-slate-700",
+  notReplied: "text-amber-800",
+};
+
+function MemberGroup({ group: { kind, label, members } }: { group: AttendanceGroup }) {
   if (members.length === 0) return null;
   return (
     <div className="text-sm">
-      <p className={cn("font-medium", tone)}>{label}</p>
+      <p className={cn("font-medium", groupTones[kind])}>{label}</p>
       <ul className="mt-1 flex flex-wrap gap-1.5">
         {members.map((member) => (
           <li key={member.userId} className="max-w-full break-words rounded-full bg-slate-100 px-2 py-0.5">
