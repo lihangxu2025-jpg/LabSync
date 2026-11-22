@@ -32,6 +32,7 @@ type CalendarMember = { userId: string; name: string; hasSubmitted: boolean };
 type TimeRange = { startsAt: string; endsAt: string };
 type CalendarInterval = TimeRange & { userId: string };
 type MeetingSlot = TimeRange & { id: string; createdBy: string; createdByName: string };
+type MeetingCancellation = { meeting: MeetingSlot; pending: boolean; error?: string };
 type CalendarResponse = {
   projectId: string;
   weekStart: string;
@@ -193,6 +194,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [meetingRefresh, setMeetingRefresh] = useState(0);
   const [meetingDrafts, setMeetingDrafts] = useState<Record<string, TimeRange>>({});
   const [meetingSave, setMeetingSave] = useState<{ state: SaveState; message: string }>({ state: "idle", message: "" });
+  const [cancellation, setCancellation] = useState<MeetingCancellation | null>(null);
+  const [cancellationMessage, setCancellationMessage] = useState("");
   const [currentUserId, setCurrentUserId] = useState("");
   const [visibleMemberIds, setVisibleMemberIds] = useState<string[] | null>(null);
   const [duration, setDuration] = useState<Duration>(60);
@@ -206,6 +209,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [message, setMessage] = useState("");
   const drag = useRef<CalendarDrag | null>(null);
   const meetingStartInput = useRef<HTMLInputElement>(null);
+  const cancellationDialog = useRef<HTMLDialogElement>(null);
   const meetingReads = useRef({ started: 0, applied: 0 });
   const projectPath = `/api/projects/${encodeURIComponent(projectId)}`;
   const calendarPath = `${projectPath}/calendar`;
@@ -228,7 +232,13 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const hasMeetingDraft = Boolean(meetingDraft.startsAt || meetingDraft.endsAt);
   const hasMeetingRange = Boolean(meetingDraft.startsAt && meetingDraft.endsAt);
   const validMeetingRange = hasMeetingRange && draftStart < draftEnd;
-  const saving = saveState === "saving" || meetingSave.state === "saving";
+  const saving = saveState === "saving" || meetingSave.state === "saving" || cancellation?.pending === true;
+  const cancellationRange = cancellation && formatMeetingRange(cancellation.meeting.startsAt, cancellation.meeting.endsAt);
+
+  useEffect(() => {
+    const dialog = cancellationDialog.current;
+    if (cancellation && dialog && !dialog.open) dialog.showModal();
+  }, [cancellation]);
 
   // A slower read must not replace proposals loaded by a later read or confirmed by a write.
   // 较慢的读取结果不能覆盖后续读取或写入确认的会议。
@@ -459,6 +469,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     if (nextWeek === weekStart) return;
     drag.current = null;
     setMeetingSave({ state: "idle", message: "" });
+    setCancellationMessage("");
     setLoadState("loading");
     setWeekStart(nextWeek);
   }
@@ -583,6 +594,45 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     });
   }
 
+  function confirmCancellation(meeting: MeetingSlot) {
+    setCancellationMessage("");
+    setCancellation({ meeting, pending: false });
+  }
+
+  function dismissCancellation() {
+    cancellationDialog.current?.close();
+    setCancellation(null);
+  }
+
+  async function cancelMeeting() {
+    if (saving || !cancellation) return;
+    const { meeting } = cancellation;
+    const cancelViewKey = activeViewKey;
+    setCancellation({ meeting, pending: true });
+
+    try {
+      const response = await fetch(`${calendarPath}/meetings/${encodeURIComponent(meeting.id)}`, { method: "DELETE" });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(payload?.error ?? "Could not cancel the proposed meeting.");
+      }
+      if (activeViewKeyRef.current !== cancelViewKey) return;
+      meetingReads.current.applied = ++meetingReads.current.started;
+      setMeetingSlots((current) => current.filter(({ id }) => id !== meeting.id));
+      dismissCancellation();
+      setCancellationMessage("Proposed meeting cancelled.");
+      void refreshMeetingSlots();
+    } catch (error) {
+      if (activeViewKeyRef.current === cancelViewKey) {
+        setCancellation({
+          meeting,
+          pending: false,
+          error: error instanceof Error ? error.message : "Could not cancel the proposed meeting.",
+        });
+      }
+    }
+  }
+
   const submittedCount = members.filter((member) => member.hasSubmitted).length;
   const visibleCount = visibleMemberIds?.length ?? 0;
   const detailsQuery = new URLSearchParams({
@@ -697,6 +747,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
             <aside className="space-y-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
               <section aria-labelledby="proposals-heading">
                 <h2 id="proposals-heading" className="font-semibold">Proposed meetings</h2>
+                {cancellationMessage && <p className="mt-2 text-sm text-emerald-800" role="status">{cancellationMessage}</p>}
                 {meetingSlots.length === 0 ? (
                   <p className="mt-2 text-sm text-slate-600">No proposed meetings this week.</p>
                 ) : (
@@ -708,6 +759,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           <p className="font-medium">{day}</p>
                           <p>{time}</p>
                           <p className="mt-1 break-words text-xs text-slate-600">Proposed by {meeting.createdByName}</p>
+                          {meeting.createdBy === currentUserId && (
+                            <button type="button" disabled={saving}
+                              aria-label={`Cancel meeting on ${day}, ${time}`}
+                              className="mt-2 rounded py-1 text-xs font-semibold text-rose-700 enabled:hover:text-rose-900 enabled:hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:opacity-50"
+                              onClick={() => confirmCancellation(meeting)}>
+                              Cancel meeting
+                            </button>
+                          )}
                         </li>
                       );
                     })}
@@ -941,6 +1000,33 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           </div>
         )}
       </section>
+
+      <dialog ref={cancellationDialog} aria-labelledby="cancel-meeting-heading" aria-describedby="cancel-meeting-range"
+        className="m-auto w-[92vw] max-w-sm rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
+        onCancel={(event) => { event.preventDefault(); if (!cancellation?.pending) dismissCancellation(); }}>
+        {cancellation && cancellationRange && (
+          <form className="space-y-4 p-5 sm:p-6"
+            onSubmit={(event) => { event.preventDefault(); void cancelMeeting(); }}>
+            <h2 id="cancel-meeting-heading" className="text-lg font-semibold">Cancel proposed meeting?</h2>
+            <p id="cancel-meeting-range" className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-700">
+              <span className="block font-medium text-slate-900">{cancellationRange.day}</span>
+              <span>{cancellationRange.time}</span>
+            </p>
+            {cancellation.error && <p className="text-sm text-rose-800" role="alert">{cancellation.error}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" disabled={cancellation.pending}
+                className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold enabled:hover:bg-slate-50 disabled:opacity-50"
+                onClick={dismissCancellation}>
+                Keep meeting
+              </button>
+              <button type="submit" disabled={cancellation.pending}
+                className="rounded-md bg-rose-700 px-3 py-2 text-sm font-semibold text-white enabled:hover:bg-rose-800 disabled:opacity-50">
+                {cancellation.pending ? "Cancelling…" : "Confirm cancellation"}
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
     </main>
   );
 }
