@@ -2,8 +2,8 @@ import { Router, json, type ErrorRequestHandler } from "express";
 import { authBaseURL } from "../auth.js";
 import { requireProjectMember, type ProjectHandler } from "../project-access.js";
 import { parseCandidateQuery } from "./candidates.js";
-import { readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
-import { CalendarInputError, parseAvailability, parseCalendarWeek } from "./time.js";
+import { createMeetingSlot, readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
+import { CalendarInputError, parseAvailability, parseCalendarWeek, parseTimeInterval } from "./time.js";
 
 /**
  * Accept cookie-authenticated writes from the configured frontend origin.
@@ -30,6 +30,21 @@ const putAvailability: ProjectHandler = async (request, response) => {
     return;
   }
   response.json(saved);
+};
+
+/**
+ * Save a proposed meeting for the authorized project and submitter.
+ * 为已授权的项目及提交者保存拟议会议。
+ */
+const postMeeting: ProjectHandler = async (request, response) => {
+  const interval = parseTimeInterval(request.body);
+  const { projectId, userId } = response.locals.projectAccess;
+  const meeting = await createMeetingSlot(projectId, userId, interval);
+  if (!meeting) {
+    response.status(403).json({ error: "Project membership is required." });
+    return;
+  }
+  response.status(201).json(meeting);
 };
 
 /**
@@ -98,4 +113,5 @@ export const calendarRouter = Router();
 calendarRouter.get("/:projectId/calendar", requireProjectMember, getCalendar);
 calendarRouter.get("/:projectId/calendar/candidates", requireProjectMember, getCandidates);
 calendarRouter.put("/:projectId/calendar/availability", requireProjectMember, requireCalendarOrigin, json(), putAvailability);
+calendarRouter.post("/:projectId/calendar/meetings", requireProjectMember, requireCalendarOrigin, json(), postMeeting);
 calendarRouter.use(handleCalendarError);

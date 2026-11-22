@@ -5,20 +5,54 @@ import { rankMeetingCandidates, type CandidateQuery } from "./candidates.js";
 import { computeOverlapSegments } from "./overlap.js";
 import { CalendarInputError, calendarTimeZone, type CalendarWeek, type TimeInterval } from "./time.js";
 
+const meetingSlotSelect = {
+  id: true,
+  createdBy: true,
+  startsAt: true,
+  endsAt: true,
+  creator: { select: { name: true } },
+} satisfies Prisma.MeetingSlotSelect;
+
+function meetingSlotResponse({ creator, ...meeting }: Prisma.MeetingSlotGetPayload<{ select: typeof meetingSlotSelect }>) {
+  return { ...meeting, createdByName: creator.name };
+}
+
+/**
+ * Keep the membership in place until the write commits, or report that it has already been removed.
+ * 保存期间锁定成员关系，若成员已被移除则返回失败。
+ */
+async function lockProjectMembership(tx: Prisma.TransactionClient, projectId: string, userId: string) {
+  const [member] = await tx.$queryRaw<{ userId: string }[]>`
+    SELECT "userId" FROM "ProjectMember"
+    WHERE "projectId" = ${projectId} AND "userId" = ${userId}
+    FOR KEY SHARE
+  `;
+  return Boolean(member);
+}
+
+/**
+ * Save one proposed meeting in the submitter's project.
+ * 在提交者所在的项目中保存一条拟议会议。
+ */
+export function createMeetingSlot(projectId: string, userId: string, interval: TimeInterval) {
+  return prisma.$transaction(async (tx) => {
+    if (!(await lockProjectMembership(tx, projectId, userId))) return null;
+
+    const meeting = await tx.meetingSlot.create({
+      data: { projectId, createdBy: userId, startsAt: interval.startsAt, endsAt: interval.endsAt },
+      select: meetingSlotSelect,
+    });
+    return meetingSlotResponse(meeting);
+  }, { isolationLevel: "ReadCommitted" });
+}
+
 /**
  * Replace one member's weekly availability in a single database transaction.
  * 在同一个数据库事务中替换某位成员的整周空闲区间。
  */
 export function replaceAvailability(projectId: string, userId: string, week: CalendarWeek, intervals: TimeInterval[]) {
   return prisma.$transaction(async (tx) => {
-    // Hold the membership in place until the write commits. A concurrent removal wins if it already committed.
-    // 保存期间锁定成员关系。若成员已被移除，则按最新的成员状态拒绝写入。
-    const [member] = await tx.$queryRaw<{ userId: string }[]>`
-      SELECT "userId" FROM "ProjectMember"
-      WHERE "projectId" = ${projectId} AND "userId" = ${userId}
-      FOR KEY SHARE
-    `;
-    if (!member) return null;
+    if (!(await lockProjectMembership(tx, projectId, userId))) return null;
 
     // PostgreSQL locks the same submission row on conflict, including concurrent first submissions.
     // 发生唯一键冲突时由 PostgreSQL 锁住同一条提交记录，包括并发首次提交的情况。
@@ -93,7 +127,7 @@ export async function readCalendar(projectId: string, userId: string, week: Cale
     const meetings = await tx.meetingSlot.findMany({
       where: { projectId, startsAt: { lt: week.endsAt }, endsAt: { gt: week.startsAt } },
       orderBy: [{ startsAt: "asc" }, { id: "asc" }],
-      select: { id: true, createdBy: true, startsAt: true, endsAt: true, creator: { select: { name: true } } },
+      select: meetingSlotSelect,
     });
     return {
       projectId,
@@ -101,7 +135,7 @@ export async function readCalendar(projectId: string, userId: string, week: Cale
       timeZone: calendarTimeZone,
       members: snapshot.members,
       availability: snapshot.availability,
-      meetingSlots: meetings.map(({ creator, ...meeting }) => ({ ...meeting, createdByName: creator.name })),
+      meetingSlots: meetings.map(meetingSlotResponse),
     };
   }, { isolationLevel: "RepeatableRead" });
 

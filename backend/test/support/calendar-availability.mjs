@@ -12,8 +12,8 @@ const evening = { startsAt: "2026-11-24T23:00:00.000Z", endsAt: "2026-11-25T00:0
 const { groupCandidateMembers } = await tsImport("../../../frontend/src/lib/candidate-attendance.ts", import.meta.url);
 
 /**
- * Exercise both calendar endpoints through the real same-origin Next.js rewrite.
- * 通过实际的 Next.js 同源转发验证两个周历接口。
+ * Exercise calendar APIs through the real same-origin Next.js rewrite.
+ * 通过实际的 Next.js 同源转发验证周历接口。
  */
 export async function testCalendarAvailability(t, { db, origin, groupA, groupB, a, b, register }) {
   /**
@@ -46,6 +46,12 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       body: JSON.stringify(payload),
     });
   const save = (projectId, user, intervals, week = weekStart) => write(projectId, user, { weekStart: week, intervals });
+  const propose = (projectId, user, interval, status = 201, requestOrigin = origin) =>
+    request(projectId, "/meetings", user, status, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(requestOrigin ? { Origin: requestOrigin } : {}) },
+      body: JSON.stringify(interval),
+    });
 
   await t.test("stores each member's weekly availability and distinguishes empty from unsubmitted", async () => {
     const blank = await read(groupA, a);
@@ -163,7 +169,51 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.deepEqual((await read(groupB, a)).availability, [{ userId: a.userId, ...morning }]);
   });
 
-  await t.test("handles both Toronto clock changes and half-open meeting boundaries", async () => {
+  await t.test("saves and shares a proposed meeting before anyone submits availability", async () => {
+    const week = "2027-02-01";
+    const interval = { startsAt: "2027-02-02T15:30:00.000Z", endsAt: "2027-02-02T16:30:00.000Z" };
+    const otherGroup = await read(groupB, a, week);
+    const before = await read(groupA, b, week);
+    assert.equal(before.members.every(({ hasSubmitted }) => !hasSubmitted), true);
+    assert.deepEqual(before.meetingSlots, []);
+
+    const meeting = await propose(groupA, a, {
+      startsAt: "2027-02-02T10:30:00-05:00", endsAt: "2027-02-02T11:30:00-05:00",
+      projectId: groupB, createdBy: b.userId,
+    });
+    assert.ok(meeting.id);
+    assert.deepEqual(meeting, { id: meeting.id, createdBy: a.userId, createdByName: "A", ...interval });
+    assert.deepEqual((await read(groupA, b, week)).meetingSlots, [meeting]);
+    assert.deepEqual((await read(groupB, a, week)).meetingSlots, otherGroup.meetingSlots);
+
+    await save(groupA, b, [interval], week);
+    const after = await read(groupA, a, week);
+    assert.equal(after.members.find(({ userId }) => userId === b.userId).hasSubmitted, true);
+    assert.deepEqual(after.availability, [{ userId: b.userId, ...interval }]);
+    assert.deepEqual(after.meetingSlots, [meeting]);
+  });
+
+  await t.test("rejects unauthorized or invalid meeting writes without adding records", async () => {
+    const before = await read(groupA, a);
+    await propose(groupA, undefined, morning, 401);
+    await propose(groupB, b, morning, 403);
+    await propose(groupA, a, morning, 403, "https://untrusted.example");
+    await propose(groupA, a, morning, 403, null);
+
+    for (const payload of [
+      {},
+      { startsAt: morning.startsAt },
+      { ...morning, startsAt: morning.endsAt },
+      { ...morning, startsAt: afternoon.startsAt },
+      { ...morning, startsAt: "2026-11-24T15:00:00" },
+      { ...morning, startsAt: "2026-11-31T15:00:00Z" },
+      { ...morning, startsAt: "2026-11-24T15:15:00Z" },
+      { ...morning, endsAt: "2026-11-24T16:00:00.001Z" },
+    ]) await propose(groupA, a, payload, 400);
+    assert.deepEqual((await read(groupA, a)).meetingSlots, before.meetingSlots);
+  });
+
+  await t.test("handles both Toronto clock changes when reading and saving availability", async () => {
     // A spring week is 167 hours and a fall week is 169 hours in UTC.
     // 夏令时开始的一周对应 167 个 UTC 小时，结束的一周对应 169 小时。
     const spring = "2026-03-02";
@@ -179,20 +229,17 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       await write(groupA, a, { weekStart: week, intervals: [{ startsAt, endsAt: pastBoundary }] }, 400);
       assert.deepEqual((await read(groupA, a, week)).availability, [{ userId: a.userId, ...interval }]);
     }
+  });
 
-    // Seed meetings directly so the GET can be checked before the meeting write API is added.
-    // 在会议写接口接入前，直接准备会议测试数据以验证读取。
-    await db.query(`INSERT INTO "MeetingSlot" (id, "projectId", "createdBy", "startsAt", "endsAt") VALUES
-      ('spring-before', $1, $3, '2026-03-02T04:00:00Z', $4),
-      ('spring-crossing', $1, $3, '2026-03-09T03:30:00Z', '2026-03-09T04:30:00Z'),
-      ('spring-next', $1, $3, $5, '2026-03-09T05:00:00Z'),
-      ('spring-other-group', $2, $3, '2026-03-05T12:00:00Z', '2026-03-05T13:00:00Z')`,
-    [groupA, groupB, a.userId, springStart, springEnd]);
-    assert.deepEqual((await read(groupA, b, spring)).meetingSlots, [{
-      id: "spring-crossing", createdBy: a.userId, createdByName: "A",
-      startsAt: "2026-03-09T03:30:00.000Z", endsAt: "2026-03-09T04:30:00.000Z",
-    }]);
-    assert.deepEqual((await read(groupA, b, "2026-03-09")).meetingSlots.map(({ id }) => id), ["spring-crossing", "spring-next"]);
+  await t.test("reads the same proposed meeting across weeks with half-open boundaries", async () => {
+    const boundary = "2027-02-15T05:00:00.000Z";
+    const startsAt = "2027-02-15T04:30:00.000Z";
+    const endsAt = "2027-02-15T05:30:00.000Z";
+    const before = await propose(groupA, a, { startsAt, endsAt: boundary });
+    const crossing = await propose(groupA, a, { startsAt: "2027-02-15T04:00:00.000Z", endsAt });
+    const after = await propose(groupA, a, { startsAt: boundary, endsAt });
+    assert.deepEqual((await read(groupA, b, "2027-02-08")).meetingSlots, [crossing, before]);
+    assert.deepEqual((await read(groupA, b, "2027-02-15")).meetingSlots, [crossing, after]);
   });
 
   await t.test("serializes first submissions and replacements while preserving different members' writes", async () => {
