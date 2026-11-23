@@ -1,0 +1,377 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Card, CardContent } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+import { groupCandidateMembers, type AttendanceGroup, type MemberStatus } from "@/lib/candidate-attendance";
+import {
+  formatMeetingRange,
+  formatWeekRange,
+  parseMonday,
+  shiftWeek,
+  snapToMonday,
+} from "@/lib/toronto-time";
+
+/**
+ * Fields read from GET /calendar/candidates. One response carries the ranking and the whole roster's
+ * reply status from the same database snapshot, so the page needs no separate GET /calendar.
+ * 从 GET /calendar/candidates 读取的字段。同一份响应包含排序结果和全组回复状态，二者来自同一数据库快照，
+ * 因此页面不再单独请求 GET /calendar。
+ */
+type Member = MemberStatus;
+type Candidate = {
+  startsAt: string;
+  endsAt: string;
+  availableUserIds: string[];
+  unavailableUserIds: string[];
+  fullAttendance: boolean;
+};
+type CandidatesResponse = { inviteeIds: string[]; members: Member[]; hasFullAttendance: boolean; candidates: Candidate[] };
+
+const durations = [30, 60, 90] as const;
+type Duration = (typeof durations)[number];
+
+function initialDuration(value: string | null): Duration {
+  const parsed = Number(value);
+  return durations.includes(parsed as Duration) ? parsed as Duration : 60;
+}
+
+/**
+ * "all" queries the whole roster by omitting userIds. "custom" sends exactly the listed IDs,
+ * so clearing every box is a distinct state rather than a silent fallback to the whole group.
+ * "all" 省略 userIds，查询全体成员；"custom" 只发送列出的 ID。
+ * 因此取消所有勾选是独立状态，不会悄悄退回为查询全组。
+ */
+type Selection = { mode: "all" } | { mode: "custom"; ids: string[] };
+
+/**
+ * Every view state carries the filter key it was loaded for. A result whose key differs from the
+ * current filters is never rendered, so a slow older response cannot replace a newer one.
+ * 每个视图状态都带有加载时对应的筛选键。键与当前筛选不一致的结果不会渲染，
+ * 因此较慢的旧响应不会覆盖新结果。
+ */
+type ViewState =
+  | { key: string; status: "ready"; results: CandidatesResponse }
+  | { key: string; status: "unauthorized" }
+  | { key: string; status: "forbidden" }
+  | { key: string; status: "error"; message: string };
+
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+/**
+ * Fetch one same-origin API route with the session cookie and turn HTTP failures into RequestError.
+ * 携带会话 Cookie 请求同源 API，并将 HTTP 失败转换为 RequestError。
+ */
+async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(url, { cache: "no-store", credentials: "same-origin", signal });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new RequestError(response.status, typeof body?.error === "string" ? body.error : `Request failed (${response.status}).`);
+  }
+  return response.json();
+}
+
+export default function CandidateResults({ projectId, defaultWeekStart }: {
+  projectId: string;
+  defaultWeekStart: string;
+}) {
+  // The URL is the only source of the week. Week buttons, links from a calendar page, and back/forward
+  // navigation all change ?weekStart=, and the page follows without being remounted.
+  // URL 是周次的唯一来源。周次按钮、周历页面的链接以及前进后退都会修改 ?weekStart=，页面随之更新而无需重新挂载。
+  const searchParams = useSearchParams();
+  const urlWeekStart = parseMonday(searchParams.get("weekStart"));
+  const weekStart = urlWeekStart ?? defaultWeekStart;
+  const [duration, setDuration] = useState<Duration>(() => initialDuration(searchParams.get("durationMinutes")));
+  const [selection, setSelection] = useState<Selection>(() => {
+    if (!searchParams.has("userIds")) return { mode: "all" };
+    const ids = [...new Set((searchParams.get("userIds") ?? "").split(",").filter(Boolean))].sort();
+    return { mode: "custom", ids };
+  });
+  // Names for the member checkboxes. The page is keyed by project, so these always belong to this project.
+  // They are cleared on 401 or 403 so that names never outlive the access that revealed them.
+  // 成员复选框使用的姓名。页面按项目设置 key，因此这些姓名始终属于当前项目。
+  // 收到 401 或 403 时清空，失去访问权限后不再显示之前看到的姓名。
+  const [roster, setRoster] = useState<Member[] | null>(null);
+  const [view, setView] = useState<ViewState | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  const selectionKey = selection.mode === "all" ? "all" : selection.ids.join(",");
+  const noneSelected = selection.mode === "custom" && selection.ids.length === 0;
+  const key = `${weekStart}|${duration}|${selectionKey}|${attempt}`;
+
+  /**
+   * Change the week by rewriting ?weekStart=. Next.js integrates replaceState with useSearchParams.
+   * 通过改写 ?weekStart= 切换周次。Next.js 会将 replaceState 同步到 useSearchParams。
+   */
+  function setWeekStart(next: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("weekStart", next);
+    // Pass null as in the Next.js docs. Reusing history.state carries the router's own entry,
+    // and Next.js then treats the call as no change, so useSearchParams would keep the old week.
+    // 按 Next.js 文档传入 null。若沿用 history.state 会带上路由器自己的记录，
+    // Next.js 会视为没有变化，useSearchParams 仍停留在旧周次。
+    window.history.replaceState(null, "", url);
+  }
+
+  // Write the default week into a URL that has none or an invalid one, so reloading keeps the same week.
+  // URL 缺少周次或周次无效时写入默认周次，刷新后仍停留在同一周。
+  useEffect(() => {
+    if (urlWeekStart === null) setWeekStart(weekStart);
+  }, [urlWeekStart, weekStart]);
+
+  useEffect(() => {
+    if (noneSelected) return;
+    const controller = new AbortController();
+    const base = `/api/projects/${encodeURIComponent(projectId)}/calendar`;
+    const query = new URLSearchParams({ weekStart, durationMinutes: String(duration) });
+    if (selection.mode === "custom") query.set("userIds", selection.ids.join(","));
+
+    // One request returns the candidates and the whole roster's reply status from the same snapshot,
+    // even when only some members are invited. The cards read status only from this response.
+    // 一次请求返回候选和全组回复状态，二者来自同一快照，即使只邀请了部分成员也包含全组。
+    // 结果卡片只从这份响应读取回复状态。
+    getJson<CandidatesResponse>(`${base}/candidates?${query}`, controller.signal).then((results) => {
+      if (controller.signal.aborted) return;
+      setRoster(results.members);
+      setView({ key, status: "ready", results });
+    }, (error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof RequestError && (error.status === 401 || error.status === 403)) {
+        setRoster(null);
+        setView({ key, status: error.status === 401 ? "unauthorized" : "forbidden" });
+      } else if (error instanceof RequestError) setView({ key, status: "error", message: error.message });
+      else setView({ key, status: "error", message: "Could not reach the server. Check your connection and try again." });
+    });
+    // Abort the previous request whenever a filter changes or the page unmounts.
+    // 筛选条件变化或页面卸载时，取消上一次请求。
+    return () => controller.abort();
+    // The key already encodes every filter input, so the other values read above cannot be stale.
+    // key 已包含全部筛选输入，因此上面读取的其他值不会过期。
+  }, [key, projectId]);
+
+  const current = view?.key === key ? view : null;
+  const accessDenied = current?.status === "unauthorized" || current?.status === "forbidden";
+
+  function toggleMember(userId: string) {
+    setSelection((previous) => {
+      const ids = previous.mode === "all" ? (roster ?? []).map((member) => member.userId) : previous.ids;
+      const next = ids.includes(userId) ? ids.filter((id) => id !== userId) : [...ids, userId];
+      return { mode: "custom", ids: next.sort() };
+    });
+  }
+
+  return (
+    <div className="mt-8 space-y-6">
+      <Card className="border-slate-200">
+        <CardContent className="space-y-6">
+          <section aria-labelledby="week-heading">
+            <h2 id="week-heading" className="text-sm font-medium text-slate-700">Week (Toronto time)</h2>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button type="button" aria-label="Previous week" onClick={() => setWeekStart(shiftWeek(weekStart, -1))}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-100">
+                Previous
+              </button>
+              <p className="min-w-44 text-center font-medium" aria-live="polite">{formatWeekRange(weekStart)}</p>
+              <button type="button" aria-label="Next week" onClick={() => setWeekStart(shiftWeek(weekStart, 1))}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-100">
+                Next
+              </button>
+              <label className="flex items-center gap-2 text-sm text-slate-600">
+                <span className="sr-only">Pick a date in the week</span>
+                <input type="date" value={weekStart} className="rounded-md border border-slate-300 px-2 py-1"
+                  onChange={(event) => {
+                    const monday = snapToMonday(event.target.value);
+                    if (monday) setWeekStart(monday);
+                  }} />
+              </label>
+            </div>
+          </section>
+
+          <fieldset>
+            <legend className="text-sm font-medium text-slate-700">Meeting length</legend>
+            <div className="mt-2 flex gap-2">
+              {durations.map((minutes) => (
+                <label key={minutes} className={cn(
+                  "cursor-pointer rounded-md border px-3 py-1.5 text-sm",
+                  minutes === duration ? "border-slate-900 bg-slate-900 text-white" : "border-slate-300 hover:bg-slate-100",
+                )}>
+                  <input type="radio" name="duration" value={minutes} checked={minutes === duration}
+                    onChange={() => setDuration(minutes)} className="sr-only" />
+                  {minutes} min
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          {/* Hide the member controls entirely without access, so no earlier names stay on screen.
+              没有访问权限时完全隐藏成员控件，避免屏幕上残留之前看到的姓名。 */}
+          {!accessDenied && (
+            <fieldset>
+              <legend className="text-sm font-medium text-slate-700">Invitees</legend>
+              {roster === null ? (
+                // Only claim to be loading while a request is actually in flight.
+                // 仅在请求确实进行中时显示加载提示。
+                <p className="mt-2 text-sm text-slate-500">
+                  {current === null ? "Loading members…" : "Members could not be loaded."}
+                </p>
+              ) : (
+                <>
+                  <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
+                    <button type="button" onClick={() => setSelection({ mode: "all" })}
+                      className={cn("rounded-md border px-3 py-1.5",
+                        selection.mode === "all" ? "border-slate-900 bg-slate-900 text-white" : "border-slate-300 hover:bg-slate-100")}>
+                      Whole group
+                    </button>
+                    <button type="button" onClick={() => setSelection({ mode: "custom", ids: [] })}
+                      className="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-100">
+                      Clear
+                    </button>
+                    <span className="text-slate-500">
+                      {selection.mode === "all" ? "Everyone in the project is invited." : `${selection.ids.length} selected`}
+                    </span>
+                  </div>
+                  <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+                    {roster.map((member) => {
+                      const checked = selection.mode === "all" || selection.ids.includes(member.userId);
+                      // Reply status is week-specific, so show it only when it belongs to the current filters.
+                      // 回复状态与周次相关，仅在与当前筛选一致时显示。
+                      const status = current?.status === "ready"
+                        ? current.results.members.find(({ userId }) => userId === member.userId)
+                        : undefined;
+                      return (
+                        <li key={member.userId}>
+                          <label className="flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2">
+                            <input type="checkbox" checked={checked} onChange={() => toggleMember(member.userId)} />
+                            <span className="min-w-0 flex-1 break-words">{member.name}</span>
+                            {status && !status.hasSubmitted && <span className="text-xs text-amber-700">Not yet replied</span>}
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+            </fieldset>
+          )}
+        </CardContent>
+      </Card>
+
+      <section aria-labelledby="results-heading" aria-live="polite">
+        <h2 id="results-heading" className="text-xl font-semibold">Suggested times</h2>
+        <Results noneSelected={noneSelected} current={current} onRetry={() => setAttempt((count) => count + 1)} />
+      </section>
+    </div>
+  );
+}
+
+function Results({ noneSelected, current, onRetry }: {
+  noneSelected: boolean;
+  current: ViewState | null;
+  onRetry: () => void;
+}) {
+  if (noneSelected) {
+    return <p role="alert" className="mt-3 text-amber-800">Select at least one invitee to see suggested times.</p>;
+  }
+  if (!current) return <p className="mt-3 text-slate-600">Loading suggested times…</p>;
+  if (current.status === "unauthorized") {
+    return (
+      <p role="alert" className="mt-3 text-red-700">
+        You are not signed in. Sign in to LabSync, then reload this page.
+      </p>
+    );
+  }
+  if (current.status === "forbidden") {
+    return <p role="alert" className="mt-3 text-red-700">You do not have access to this project.</p>;
+  }
+  if (current.status === "error") {
+    return (
+      <div role="alert" className="mt-3 text-red-700">
+        <p>Could not load suggested times. {current.message}</p>
+        <button type="button" onClick={onRetry}
+          className="mt-2 rounded-md border border-red-300 px-3 py-1.5 text-sm hover:bg-red-50">
+          Try again
+        </button>
+      </div>
+    );
+  }
+
+  const { results } = current;
+  if (results.candidates.length === 0) {
+    return <p className="mt-3 text-slate-600">No meeting times found for this duration.</p>;
+  }
+
+  return (
+    <>
+      <p className={cn("mt-3", results.hasFullAttendance ? "text-emerald-800" : "text-amber-800")}>
+        {results.hasFullAttendance
+          ? "Times that work for everyone are listed first."
+          : "No time works for everyone this week."}
+      </p>
+      <p className="mt-1 text-sm text-slate-500">
+        Top {results.candidates.length} {results.candidates.length === 1 ? "time" : "times"}, ranked by full
+        attendance, then number of attendees, then earliest start.
+      </p>
+      <ol className="mt-4 space-y-3">
+        {results.candidates.map((candidate, index) => {
+          const { day, time } = formatMeetingRange(candidate.startsAt, candidate.endsAt);
+          // Explain attendance with the reply status from the same response as this candidate.
+          // 用与该候选同一份响应中的回复状态解释出席情况。
+          const groups = groupCandidateMembers(candidate, results.members);
+          return (
+            <li key={candidate.startsAt}>
+              <Card className={cn("border-slate-200", candidate.fullAttendance && "border-emerald-400 ring-1 ring-emerald-200")}>
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="text-sm text-slate-500">#{index + 1}</p>
+                      <p className="font-semibold">{day}</p>
+                      <p>{time} <span className="text-sm text-slate-500">(Toronto time)</span></p>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-medium">
+                        {candidate.availableUserIds.length} of {results.inviteeIds.length} can attend
+                      </p>
+                      {candidate.fullAttendance && (
+                        <span className="mt-1 inline-block rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
+                          Everyone can attend
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {groups.map((group) => <MemberGroup key={group.kind} group={group} />)}
+                </CardContent>
+              </Card>
+            </li>
+          );
+        })}
+      </ol>
+    </>
+  );
+}
+
+const groupTones: Record<AttendanceGroup["kind"], string> = {
+  available: "text-emerald-800",
+  unavailable: "text-slate-700",
+  notReplied: "text-amber-800",
+};
+
+function MemberGroup({ group: { kind, label, members } }: { group: AttendanceGroup }) {
+  if (members.length === 0) return null;
+  return (
+    <div className="text-sm">
+      <p className={cn("font-medium", groupTones[kind])}>{label}</p>
+      <ul className="mt-1 flex flex-wrap gap-1.5">
+        {members.map((member) => (
+          <li key={member.userId} className="max-w-full break-words rounded-full bg-slate-100 px-2 py-0.5">
+            {member.name}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

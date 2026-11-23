@@ -1,6 +1,6 @@
 # Weekly Availability and Calendar API
 
-Phase 2 lets project members replace their own availability for a week and read their group's calendar. It uses the PostgreSQL tables and Better Auth sessions introduced in Phase 1. Later phases add overlap calculation, proposed meeting submission, and server-sent events. [Phase 1 developer guide](calendar-backend-foundation.md) · [中文开发说明](../internal/calendar-availability.zh-CN.md)
+Phase 2 lets project members replace their own availability for a week and read their group's calendar. It uses the PostgreSQL tables and Better Auth sessions introduced in Phase 1. The Phase 3 guide describes overlap segments and the current half-hour validation rule. [Phase 1 developer guide](calendar-backend-foundation.md) · [Phase 3 developer guide](calendar-overlap.md) · [中文开发说明](../internal/calendar-availability.zh-CN.md)
 
 ## Requests and authorization
 
@@ -13,7 +13,7 @@ Next.js forwards same-origin `/api` requests to Express. Both routes use `requir
 
 ## Time validation and normalization
 
-This request stores an interval from 10:00 to 11:00 Toronto time on November 24, 2026. `weekStart` is the Monday date of the requested week. Interval endpoints are ISO 8601 timestamps with `Z` or an explicit UTC offset and up to three fractional digits. Responses serialize instants in UTC.
+This request stores an interval from 10:00 to 11:00 Toronto time on November 24, 2026. `weekStart` is the Monday date of the requested week. Interval endpoints are ISO 8601 timestamps with `Z` or an explicit UTC offset. Phase 3 requires alignment to a Toronto half hour, including zero seconds and milliseconds. Responses serialize instants in UTC. [Half-hour validation](calendar-overlap.md#half-hour-validation-and-client-usage)
 
 ```json
 {
