@@ -34,15 +34,15 @@ app.use("/api/projects", (_request, response, next) => {
 });
 
 // Parse JSON for project APIs after Better Auth handles its own requests.
-app.use(express.json({ limit: "64kb" }));
+const parseProjectJson = express.json({ limit: "64kb" });
 
 // Authorize project membership before querying the member list.
 // 先验证项目成员资格，再查询成员名单。
 app.get("/api/projects/:projectId/members", requireProjectMember, listProjectMembers);
 app.get("/api/projects/:projectId/experiments", requireProjectMember, listExperiments);
-app.post("/api/projects/:projectId/experiments", requireProjectMember, createExperiment);
+app.post("/api/projects/:projectId/experiments", requireProjectMember, parseProjectJson, createExperiment);
 app.get("/api/projects/:projectId/resources", requireProjectMember, listResources);
-app.post("/api/projects/:projectId/resources/uploads", requireProjectMember, initializeResourceUpload);
+app.post("/api/projects/:projectId/resources/uploads", requireProjectMember, parseProjectJson, initializeResourceUpload);
 app.post("/api/projects/:projectId/resources/:resourceId/complete", requireProjectMember, completeResourceUpload);
 app.get("/api/projects/:projectId/resources/:resourceId/download", requireProjectMember, downloadResource);
 app.delete("/api/projects/:projectId/resources/:resourceId", requireProjectMember, deleteResource);

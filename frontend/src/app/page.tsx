@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 
 /**
@@ -99,6 +100,12 @@ export default function Home() {
               <h2 className="text-xl font-semibold">{state.project.name}</h2>
               <p className="mt-2 text-slate-600">{state.project.description}</p>
               <p className="mt-4 font-mono text-sm text-slate-500">{state.project.slug}</p>
+              <Link
+                href={`/projects/${state.project.id}/resources`}
+                className="mt-5 inline-block rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700"
+              >
+                Manage Resources
+              </Link>
             </>
           )}
         </CardContent>

@@ -88,6 +88,26 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.deepEqual(cleared.availability, [{ userId: b.userId, ...evening }]);
   });
 
+  await t.test("handles authentication before JSON parsing and returns JSON errors", async () => {
+    const invalidJson = {
+      method: "PUT",
+      headers: { Origin: origin, "content-type": "application/json" },
+      body: "{",
+    };
+
+    await request(groupA, "/availability", undefined, 401, invalidJson);
+    await request(groupA, "/availability", a, 400, invalidJson);
+
+    const largeJson = {
+      method: "PUT",
+      headers: { Origin: origin, "content-type": "application/json" },
+      body: JSON.stringify({ weekStart, intervals: [], padding: "x".repeat(150_000) }),
+    };
+
+    const error = await request(groupA, "/availability", a, 413, largeJson);
+    assert.equal(error.error, "Request body is too large.");
+  });
+
   await t.test("validates dates, timestamps, and JSON without changing saved data", async () => {
     await save(groupA, a, [morning]);
     const before = await read(groupA, a);

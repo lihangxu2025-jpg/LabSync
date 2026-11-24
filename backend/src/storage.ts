@@ -3,6 +3,7 @@ import {
   GetObjectCommand,
   PutObjectCommand,
   DeleteObjectCommand,
+  CopyObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -41,6 +42,7 @@ function getStorageConfig(): StorageConfig {
     region,
     ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
     credentials: { accessKeyId, secretAccessKey },
+    requestChecksumCalculation: "WHEN_REQUIRED",
   });
 
   cachedConfig = { client, bucket };
@@ -107,4 +109,49 @@ export async function deleteStoredFile(objectKey: string): Promise<void> {
       Key: objectKey,
     }),
   );
+}
+
+/**
+ * Copy a temporary upload to its permanent storage key.
+ */
+export async function copyStoredFile(
+  sourceKey: string,
+  destinationKey: string,
+): Promise<bigint> {
+  const { client, bucket } = getStorageConfig();
+
+  try {
+    await client.send(
+      new HeadObjectCommand({ Bucket: bucket, Key: destinationKey }),
+    );
+    throw new Error("Published file already exists.");
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      (error.name !== "NotFound" &&
+        error.name !== "NoSuchKey" &&
+        error.name !== "NotFoundException")
+    ) {
+      throw error;
+    }
+  }
+
+  const source = await client.send(
+    new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }),
+  );
+
+  if (!source.ETag || source.ContentLength === undefined) {
+    throw new Error("Uploaded file metadata is unavailable.");
+  }
+
+  await client.send(
+    new CopyObjectCommand({
+      Bucket: bucket,
+      CopySource: `${bucket}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`,
+      CopySourceIfMatch: source.ETag,
+      Key: destinationKey,
+    }),
+  );
+
+  return BigInt(source.ContentLength);
 }

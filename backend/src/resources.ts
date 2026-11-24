@@ -123,7 +123,8 @@ export const initializeResourceUpload: ResourceHandler = async (request, respons
 
     const resourceId = randomUUID();
     const objectKey = `projects/${projectId}/resources/${resourceId}`;
-    const uploadUrl = await createUploadUrl(objectKey, mimeType);
+    const temporaryKey = `${objectKey}/pending`;
+    const uploadUrl = await createUploadUrl(temporaryKey, mimeType);
 
     const resource = await prisma.resource.create({
       data: {
@@ -169,42 +170,47 @@ export const completeResourceUpload: ResourceHandler = async (request, response)
   }
 
   try {
-    const resource = await prisma.resource.findFirst({
-      where: { id: resourceId, projectId },
-    });
+    const result = await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<
+        { id: string; uploadedBy: string; status: string; objectKey: string }[]
+      >`
+        SELECT "id", "uploadedBy", "status", "objectKey"
+        FROM "Resource"
+        WHERE "id" = ${resourceId} AND "projectId" = ${projectId}
+        FOR UPDATE
+      `;
 
-    if (!resource) {
-      response.status(404).json({ error: "Resource not found." });
+      const resource = rows[0];
+
+      if (!resource) return { status: 404, error: "Resource not found." };
+      if (resource.uploadedBy !== userId) {
+        return { status: 403, error: "Only the uploader can complete this upload." };
+      }
+      if (resource.status === "AVAILABLE") {
+        return { status: 409, error: "Resource is already available." };
+      }
+
+      const { copyStoredFile } = await import("./storage.js");
+      const sizeBytes = await copyStoredFile(
+        `${resource.objectKey}/pending`,
+        resource.objectKey,
+      );
+
+      await tx.resource.update({
+        where: { id: resourceId },
+        data: { status: "AVAILABLE", sizeBytes },
+      });
+
+      return { status: 200, resourceId, sizeBytes };
+    }, { timeout: 15000, isolationLevel: "ReadCommitted" });
+
+    if (result.sizeBytes === undefined) {
+      response.status(result.status).json({ error: result.error });
       return;
     }
 
-    if (resource.uploadedBy !== userId) {
-      response.status(403).json({ error: "Only the uploader can complete this upload." });
-      return;
-    }
-
-    if (resource.status === "AVAILABLE") {
-      response.status(409).json({ error: "Resource is already available." });
-      return;
-    }
-
-    const { getStoredFileSize } = await import("./storage.js");
-    const sizeBytes = await getStoredFileSize(resource.objectKey);
-
-    if (sizeBytes === null) {
-      response.status(409).json({ error: "Uploaded file size is unavailable." });
-      return;
-    }
-
-    const updated = await prisma.resource.updateMany({
-      where: { id: resourceId, projectId, uploadedBy: userId, status: "PENDING" },
-      data: { status: "AVAILABLE", sizeBytes },
-    });
-
-    if (updated.count !== 1) {
-      response.status(409).json({ error: "Upload status has changed." });
-      return;
-    }
+    const sizeBytes = result.sizeBytes;
+    const resource = { id: result.resourceId };
 
     response.json({
       resource: {

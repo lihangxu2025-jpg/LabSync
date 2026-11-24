@@ -413,8 +413,12 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           S3_SECRET_ACCESS_KEY: "test-secret",
         });
 
-        const mock = nock(endpoint)
+        const destination = nock(endpoint)
           .head("/labsync-test/resource-pending")
+          .reply(404, "", { "x-amz-error-code": "NoSuchKey" });
+
+        const mock = nock(endpoint)
+          .head("/labsync-test/resource-pending/pending")
           .reply(404, "", {
             "x-amz-error-code": "NoSuchKey",
           });
@@ -429,6 +433,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         );
 
         assert.equal(response.status, 409);
+        assert.ok(destination.isDone());
         assert.ok(mock.isDone());
 
         const { rows } = await db.query(
@@ -438,6 +443,164 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         assert.equal(rows[0].status, "PENDING");
       } finally {
         nock.cleanAll();
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
+    await t.test("keeps the resource pending when S3 copy fails", async () => {
+      const keys = [
+        "S3_REGION", "S3_ENDPOINT", "S3_BUCKET",
+        "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
+      ];
+      const previous = Object.fromEntries(
+        keys.map((key) => [key, process.env[key]]),
+      );
+      const endpoint = "http://127.0.0.1:19090";
+
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1",
+          S3_ENDPOINT: endpoint,
+          S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key",
+          S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+
+        const destination = nock(endpoint)
+          .head("/labsync-test/resource-pending")
+          .reply(404, "", {
+            "x-amz-error-code": "NoSuchKey",
+          });
+
+        const head = nock(endpoint)
+          .head("/labsync-test/resource-pending/pending")
+          .reply(200, "", {
+            etag: '"test-etag"',
+            "content-length": "23",
+          });
+
+        const copy = nock(endpoint)
+          .put("/labsync-test/resource-pending")
+          .query(true)
+          .reply(403, "<Error><Code>AccessDenied</Code></Error>", {
+            "content-type": "application/xml",
+          });
+
+        const response = await fetch(
+          `${origin}/api/projects/${projectA}/resources/resource-pending/complete`,
+          {
+            method: "POST",
+            headers: { cookie: member.cookie },
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+
+        assert.equal(response.status, 503);
+        assert.ok(destination.isDone());
+        assert.ok(head.isDone());
+        assert.ok(copy.isDone());
+
+        const { rows } = await db.query(
+          'SELECT status FROM "Resource" WHERE id = $1',
+          ["resource-pending"],
+        );
+        assert.equal(rows[0].status, "PENDING");
+      } finally {
+        nock.cleanAll();
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
+    await t.test("serializes concurrent upload confirmations", async () => {
+      const keys = [
+        "S3_REGION", "S3_ENDPOINT", "S3_BUCKET",
+        "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
+      ];
+      const previous = Object.fromEntries(
+        keys.map((key) => [key, process.env[key]]),
+      );
+      const endpoint = "http://127.0.0.1:19090";
+
+      await insertResource(
+        "resource-concurrent",
+        projectA,
+        "experiment-a",
+        "Concurrent Upload",
+        "DATA",
+        "PENDING",
+        null,
+      );
+
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1",
+          S3_ENDPOINT: endpoint,
+          S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key",
+          S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+
+        const destination = nock(endpoint)
+          .head("/labsync-test/resource-concurrent")
+          .reply(404, "", {
+            "x-amz-error-code": "NoSuchKey",
+          });
+
+        const head = nock(endpoint)
+          .head("/labsync-test/resource-concurrent/pending")
+          .once()
+          .reply(200, "", {
+            etag: '"concurrent-etag"',
+            "content-length": "23",
+          });
+
+        const copy = nock(endpoint)
+          .put("/labsync-test/resource-concurrent")
+          .query(true)
+          .once()
+          .reply(200, `<?xml version="1.0" encoding="UTF-8"?>
+            <CopyObjectResult>
+              <ETag>"concurrent-etag"</ETag>
+              <LastModified>2026-11-23T00:00:00.000Z</LastModified>
+            </CopyObjectResult>`, {
+            "content-type": "application/xml",
+          });
+
+        const url =
+          `${origin}/api/projects/${projectA}/resources/resource-concurrent/complete`;
+
+        const confirm = () => fetch(url, {
+          method: "POST",
+          headers: { cookie: member.cookie },
+          signal: AbortSignal.timeout(10_000),
+        });
+
+        const responses = await Promise.all([confirm(), confirm()]);
+        const statuses = responses.map((response) => response.status).sort();
+
+        assert.deepEqual(statuses, [200, 409]);
+        assert.ok(destination.isDone());
+        assert.ok(head.isDone());
+        assert.ok(copy.isDone());
+
+        const { rows } = await db.query(
+          'SELECT status, "sizeBytes" FROM "Resource" WHERE id = $1',
+          ["resource-concurrent"],
+        );
+        assert.equal(rows[0].status, "AVAILABLE");
+        assert.equal(rows[0].sizeBytes, "23");
+      } finally {
+        nock.cleanAll();
+        await db.query(
+          'DELETE FROM "Resource" WHERE id = $1',
+          ["resource-concurrent"],
+        );
         for (const [key, value] of Object.entries(previous)) {
           if (value === undefined) delete process.env[key];
           else process.env[key] = value;
