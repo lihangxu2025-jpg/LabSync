@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { tsImport } from "tsx/esm/api";
@@ -343,6 +344,44 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       Promise.race([readGroupB(), delay(120, silence)]),
     ]);
     assert.deepEqual(noMoreEvents, [silence, silence]);
+  });
+
+  await t.test("an SSE subscriber waits for drain and coalesces meeting updates", async () => {
+    const { publishMeetingChange, subscribeToCalendar } = await import("../../dist/calendar/events.js");
+    const projectId = "sse-backpressure-test";
+    const frames = [];
+    let writable = true;
+    const response = Object.assign(new EventEmitter(), {
+      locals: { projectAccess: { projectId, userId: a.userId } },
+      destroyed: false,
+      writableEnded: false,
+      set() {},
+      flushHeaders() {},
+      write(frame) { frames.push(frame); return writable; },
+      destroy() { this.destroyed = true; this.emit("close"); },
+    });
+    const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
+    subscribeToCalendar({ headers: {} }, response);
+    try {
+      writable = false;
+      publishMeetingChange(projectId);
+      publishMeetingChange(projectId);
+      publishMeetingChange(projectId);
+      assert.equal(response.destroyed, false);
+      assert.deepEqual(frames, [": connected\n\n", meetingChanged]);
+
+      writable = true;
+      response.emit("drain");
+      response.emit("drain");
+      assert.deepEqual(frames, [": connected\n\n", meetingChanged, meetingChanged]);
+      publishMeetingChange(projectId);
+      assert.equal(frames.length, 4);
+    } finally {
+      response.emit("close");
+    }
+    assert.equal(response.listenerCount("drain"), 0);
+    publishMeetingChange(projectId);
+    assert.equal(frames.length, 4);
   });
 
   await t.test("serializes first submissions and replacements while preserving different members' writes", async () => {

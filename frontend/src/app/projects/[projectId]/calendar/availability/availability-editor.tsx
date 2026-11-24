@@ -2,24 +2,16 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { formatMeetingRange } from "@/lib/toronto-time";
+import {
+  buildTorontoWeekGrid, calendarCellMinutes as CELL_MINUTES, calendarCellsPerDay as CELLS_PER_DAY,
+  calendarDaysPerWeek as DAYS_PER_WEEK, calendarTimeLabel as timeLabel, calendarTimeZone as TIME_ZONE,
+  currentTorontoMonday, formatMeetingRange, meetingTimeFromInstant, resolveTorontoMeetingTime,
+  selectTorontoMeetingRange, shiftWeek, type CalendarGridRange, type TorontoGridCell, type TorontoMeetingTime,
+} from "@/lib/toronto-time";
 
-const TIME_ZONE = "America/Toronto";
-const CELLS_PER_DAY = 48;
-const DAYS_PER_WEEK = 7;
-const CELL_MINUTES = 30;
-const WEEK_CELLS = CELLS_PER_DAY * DAYS_PER_WEEK;
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const DURATIONS = [30, 60, 90] as const;
-const torontoDate = new Intl.DateTimeFormat("en-CA", {
-  timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
-});
-const torontoClock = new Intl.DateTimeFormat("en-GB", {
-  timeZone: TIME_ZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-});
-const torontoOffset = new Intl.DateTimeFormat("en-US", {
-  timeZone: TIME_ZONE, timeZoneName: "longOffset",
-});
+const cellMilliseconds = CELL_MINUTES * 60_000;
 
 type Duration = (typeof DURATIONS)[number];
 type LoadState = "loading" | "ready" | "error";
@@ -30,6 +22,7 @@ type CalendarDrag = { mode: "availability"; value: boolean } | { mode: "meeting"
 
 type CalendarMember = { userId: string; name: string; hasSubmitted: boolean };
 type TimeRange = { startsAt: string; endsAt: string };
+type MeetingDraft = { startsAt: TorontoMeetingTime; endsAt: TorontoMeetingTime; selectionError?: string };
 type CalendarInterval = TimeRange & { userId: string };
 type MeetingSlot = TimeRange & { id: string; createdBy: string; createdByName: string };
 type MeetingCancellation = { meeting: MeetingSlot; pending: boolean; error?: string };
@@ -58,104 +51,38 @@ type CandidateCell = {
   highlight: CandidateMarker;
   starts: CandidateMarker[];
 };
-const emptyMeetingDraft: TimeRange = { startsAt: "", endsAt: "" };
+const emptyMeetingDraft: MeetingDraft = { startsAt: { input: "", iso: null }, endsAt: { input: "", iso: null } };
 
-function formatDate(date: Date) {
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(
-    date.getUTCDate(),
-  ).padStart(2, "0")}`;
+function draftFromRange({ startsAt, endsAt }: TimeRange): MeetingDraft {
+  return { startsAt: meetingTimeFromInstant(startsAt), endsAt: meetingTimeFromInstant(endsAt) };
 }
 
-function addDays(dateLabel: string, days: number) {
-  const [year, month, day] = dateLabel.split("-").map(Number);
-  return formatDate(new Date(Date.UTC(year, month - 1, day + days)));
-}
-
-function torontoDateLabel(date: Date) {
-  const parts = torontoDate.formatToParts(date);
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
-}
-
-function currentMonday() {
-  const today = torontoDateLabel(new Date());
-  const [year, month, day] = today.split("-").map(Number);
-  const utcDate = new Date(Date.UTC(year, month - 1, day));
-  const weekday = utcDate.getUTCDay();
-  return addDays(today, -(weekday === 0 ? 6 : weekday - 1));
-}
-
-function offsetMinutesAt(instant: Date) {
-  const part = torontoOffset.formatToParts(instant).find((entry) => entry.type === "timeZoneName")?.value;
-  const match = part?.match(/^GMT([+-])(\d{2}):(\d{2})$/);
-  if (!match) throw new Error("Unable to determine the Toronto time offset.");
-  const amount = Number(match[2]) * 60 + Number(match[3]);
-  return match[1] === "+" ? amount : -amount;
-}
-
-function localBoundaryToIso(dateLabel: string, minutes: number) {
-  const boundaryDate = addDays(dateLabel, Math.floor(minutes / 1440));
-  const minutesInDay = minutes % 1440;
-  const [year, month, day] = boundaryDate.split("-").map(Number);
-  const localAsUtc = Date.UTC(year, month - 1, day, Math.floor(minutesInDay / 60), minutesInDay % 60);
-  let offset = offsetMinutesAt(new Date(localAsUtc));
-  let instant = new Date(localAsUtc - offset * 60_000);
-  const correctedOffset = offsetMinutesAt(instant);
-  if (correctedOffset !== offset) {
-    offset = correctedOffset;
-    instant = new Date(localAsUtc - offset * 60_000);
-  }
-  return instant.toISOString();
-}
-
-function cellBoundaryToIso(weekStart: string, cellBoundary: number) {
-  const dayIndex = Math.floor(cellBoundary / CELLS_PER_DAY);
-  const cellInDay = cellBoundary % CELLS_PER_DAY;
-  return localBoundaryToIso(addDays(weekStart, dayIndex), cellInDay * CELL_MINUTES);
-}
-
-function toDateTimeInput(value: string) {
-  if (!value) return "";
-  const instant = new Date(value);
-  return `${torontoDateLabel(instant)}T${torontoClock.format(instant)}`;
-}
-
-function fromDateTimeInput(value: string) {
-  if (!value) return "";
-  const [day, time] = value.split("T");
-  const [hours, minutes] = time.split(":").map(Number);
-  return localBoundaryToIso(day, hours * 60 + minutes);
-}
-
-function cellsFromIntervals(weekStart: string, intervals: CalendarInterval[]) {
+function cellsFromIntervals(cells: readonly TorontoGridCell[], intervals: CalendarInterval[]) {
+  // Key saved selections by UTC start so both occurrences survive edits to other slots.
+  // 用实际的 UTC 起点记录空闲，编辑其他时段时能保留回拨期间已保存的两次时段。
   const selected = new Set<number>();
-  for (let index = 0; index < WEEK_CELLS; index += 1) {
-    const cellStart = Date.parse(cellBoundaryToIso(weekStart, index));
-    const cellEnd = Date.parse(cellBoundaryToIso(weekStart, index + 1));
-    if (intervals.some((interval) => cellStart >= Date.parse(interval.startsAt) && cellEnd <= Date.parse(interval.endsAt))) {
-      selected.add(index);
+  const saved = intervals.map(({ startsAt, endsAt }) => ({ start: Date.parse(startsAt), end: Date.parse(endsAt) }));
+  for (const { ranges } of cells) {
+    for (const range of ranges) {
+      if (saved.some(({ start, end }) => start <= range.start && end >= range.end)) selected.add(range.start);
     }
   }
   return selected;
 }
 
-function intervalsFromCells(weekStart: string, selected: Set<number>) {
-  const indexes = [...selected].sort((left, right) => left - right);
-  const ranges: Array<{ start: number; end: number }> = [];
-  for (const index of indexes) {
+function intervalsFromCells(selected: Set<number>) {
+  const starts = [...selected].sort((left, right) => left - right);
+  const ranges: CalendarGridRange[] = [];
+  for (const start of starts) {
     const previous = ranges.at(-1);
-    if (previous && previous.end === index) previous.end = index + 1;
-    else ranges.push({ start: index, end: index + 1 });
+    const end = start + cellMilliseconds;
+    if (previous && previous.end === start) previous.end = end;
+    else ranges.push({ start, end });
   }
   return ranges.map((range) => ({
-    startsAt: cellBoundaryToIso(weekStart, range.start),
-    endsAt: cellBoundaryToIso(weekStart, range.end),
+    startsAt: new Date(range.start).toISOString(),
+    endsAt: new Date(range.end).toISOString(),
   }));
-}
-
-function timeLabel(cell: number) {
-  const minutes = cell * CELL_MINUTES;
-  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
 function dateHeading(dateLabel: string, dayIndex: number) {
@@ -170,29 +97,19 @@ function responseMessage(status: number, fallback: string) {
 }
 
 function formatCandidate(candidate: Candidate) {
-  const start = new Intl.DateTimeFormat("en-US", {
-    timeZone: TIME_ZONE,
-    weekday: "short",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  const end = new Intl.DateTimeFormat("en-US", {
-    timeZone: TIME_ZONE,
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  return `${start.format(new Date(candidate.startsAt))}–${end.format(new Date(candidate.endsAt))}`;
+  const { day, time } = formatMeetingRange(candidate.startsAt, candidate.endsAt);
+  return `${day}, ${time}`;
 }
 
 export default function AvailabilityEditor({ projectId }: { projectId: string }) {
-  const [weekStart, setWeekStart] = useState(currentMonday);
+  const [weekStart, setWeekStart] = useState(currentTorontoMonday);
   const [mode, setMode] = useState<CalendarMode>("availability");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [members, setMembers] = useState<CalendarMember[]>([]);
   const [availability, setAvailability] = useState<CalendarInterval[]>([]);
   const [meetingSlots, setMeetingSlots] = useState<MeetingSlot[]>([]);
   const [meetingRefresh, setMeetingRefresh] = useState(0);
-  const [meetingDrafts, setMeetingDrafts] = useState<Record<string, TimeRange>>({});
+  const [meetingDrafts, setMeetingDrafts] = useState<Record<string, MeetingDraft>>({});
   const [meetingSave, setMeetingSave] = useState<{ state: SaveState; message: string }>({ state: "idle", message: "" });
   const [cancellation, setCancellation] = useState<MeetingCancellation | null>(null);
   const [cancellationMessage, setCancellationMessage] = useState("");
@@ -218,20 +135,15 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const activeViewKeyRef = useRef(activeViewKey);
   activeViewKeyRef.current = activeViewKey;
 
-  const dates = useMemo(
-    () => Array.from({ length: DAYS_PER_WEEK }, (_, index) => addDays(weekStart, index)),
-    [weekStart],
-  );
-  const cellBoundaries = useMemo(
-    () => Array.from({ length: WEEK_CELLS + 1 }, (_, index) => Date.parse(cellBoundaryToIso(weekStart, index))),
-    [weekStart],
-  );
+  const { dates, cells } = useMemo(() => buildTorontoWeekGrid(weekStart), [weekStart]);
   const meetingDraft = meetingDrafts[weekStart] ?? emptyMeetingDraft;
-  const draftStart = Date.parse(meetingDraft.startsAt);
-  const draftEnd = Date.parse(meetingDraft.endsAt);
-  const hasMeetingDraft = Boolean(meetingDraft.startsAt || meetingDraft.endsAt);
-  const hasMeetingRange = Boolean(meetingDraft.startsAt && meetingDraft.endsAt);
-  const validMeetingRange = hasMeetingRange && draftStart < draftEnd;
+  const draftStart = Date.parse(meetingDraft.startsAt.iso ?? "");
+  const draftEnd = Date.parse(meetingDraft.endsAt.iso ?? "");
+  const hasMeetingDraft = Boolean(meetingDraft.startsAt.input || meetingDraft.endsAt.input || meetingDraft.selectionError);
+  const invalidStart = Boolean(meetingDraft.startsAt.input && !meetingDraft.startsAt.iso);
+  const invalidEnd = Boolean(meetingDraft.endsAt.input && !meetingDraft.endsAt.iso);
+  const hasMeetingRange = Boolean(meetingDraft.startsAt.iso && meetingDraft.endsAt.iso);
+  const validMeetingRange = draftStart < draftEnd && !meetingDraft.selectionError;
   const saving = saveState === "saving" || meetingSave.state === "saving" || cancellation?.pending === true;
   const cancellationRange = cancellation && formatMeetingRange(cancellation.meeting.startsAt, cancellation.meeting.endsAt);
 
@@ -288,7 +200,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setMembers(calendar.members);
       setAvailability(calendar.availability);
       applyMeetingSlots(meetingRead, calendar.meetingSlots);
-      setSelected(cellsFromIntervals(requestedWeek, calendar.availability.filter((interval) => interval.userId === userId)));
+      setSelected(cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === userId)));
       setVisibleMemberIds((current) => current === null ? rosterIds : current.filter((id) => rosterIds.includes(id)));
       setCalendarRevision((revision) => revision + 1);
       setLoadState("ready");
@@ -302,7 +214,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setMessage(afterSave ? `Availability was saved, but the calendar could not be refreshed. ${detail}` : detail);
       return false;
     }
-  }, [applyMeetingSlots, calendarPath, projectId, weekStart]);
+  }, [applyMeetingSlots, calendarPath, cells, projectId, weekStart]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -407,20 +319,18 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     const result = new Map<number, CalendarMember[]>();
     if (visibleMemberIds === null) return result;
     const memberById = new Map(members.map((member) => [member.userId, member]));
-    const visibleIntervals = availability.filter((interval) =>
-      interval.userId !== currentUserId && visibleMemberIds.includes(interval.userId));
-    for (let index = 0; index < WEEK_CELLS; index += 1) {
-      const cellStart = cellBoundaries[index];
-      const cellEnd = cellBoundaries[index + 1];
+    const visibleIntervals = availability.filter(({ userId }) => userId !== currentUserId && visibleMemberIds.includes(userId))
+      .map(({ userId, startsAt, endsAt }) => ({ userId, start: Date.parse(startsAt), end: Date.parse(endsAt) }));
+    for (const [index, { ranges }] of cells.entries()) {
       const ids = new Set(visibleIntervals
-        .filter((interval) => cellStart >= Date.parse(interval.startsAt) && cellEnd <= Date.parse(interval.endsAt))
+        .filter(({ start, end }) => ranges.some((range) => range.start >= start && range.end <= end))
         .map((interval) => interval.userId));
       const availableMembers = [...ids].map((id) => memberById.get(id))
         .filter((member): member is CalendarMember => Boolean(member));
       if (availableMembers.length) result.set(index, availableMembers);
     }
     return result;
-  }, [availability, cellBoundaries, currentUserId, members, visibleMemberIds]);
+  }, [availability, cells, currentUserId, members, visibleMemberIds]);
 
   const candidateByCell = useMemo(() => {
     const result = new Map<number, CandidateCell>();
@@ -433,29 +343,28 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       };
       const startsAt = Date.parse(candidate.startsAt);
       const endsAt = Date.parse(candidate.endsAt);
-      for (let index = 0; index < WEEK_CELLS; index += 1) {
-        const cellStart = cellBoundaries[index];
-        const cellEnd = cellBoundaries[index + 1];
-        if (cellStart >= startsAt && cellEnd <= endsAt) {
+      for (const [index, { ranges }] of cells.entries()) {
+        if (ranges.some(({ start, end }) => start >= startsAt && end <= endsAt)) {
+          const startsHere = ranges.some(({ start }) => start === startsAt);
           const current = result.get(index);
           if (current) {
-            if (cellStart === startsAt) current.starts.push(marker);
+            if (startsHere) current.starts.push(marker);
           } else {
-            result.set(index, { highlight: marker, starts: cellStart === startsAt ? [marker] : [] });
+            result.set(index, { highlight: marker, starts: startsHere ? [marker] : [] });
           }
         }
       }
     });
     return result;
-  }, [candidates, cellBoundaries]);
+  }, [candidates, cells]);
 
   const meetingsByCell = useMemo(() => {
     const result = new Map<number, MeetingSlot[]>();
     for (const meeting of meetingSlots) {
       const startsAt = Date.parse(meeting.startsAt);
       const endsAt = Date.parse(meeting.endsAt);
-      for (let index = 0; index < WEEK_CELLS; index += 1) {
-        if (startsAt < cellBoundaries[index + 1] && endsAt > cellBoundaries[index]) {
+      for (const [index, { ranges }] of cells.entries()) {
+        if (ranges.some(({ start, end }) => startsAt < end && endsAt > start)) {
           const meetings = result.get(index);
           if (meetings) meetings.push(meeting);
           else result.set(index, [meeting]);
@@ -463,7 +372,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       }
     }
     return result;
-  }, [cellBoundaries, meetingSlots]);
+  }, [cells, meetingSlots]);
 
   function changeWeek(nextWeek: string) {
     if (nextWeek === weekStart) return;
@@ -474,30 +383,41 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     setWeekStart(nextWeek);
   }
 
-  function updateMeetingDraft(nextDraft: TimeRange) {
+  function updateMeetingDraft(nextDraft: MeetingDraft) {
     setMeetingDrafts((current) => ({ ...current, [weekStart]: nextDraft }));
     setMeetingSave({ state: "idle", message: "" });
   }
 
-  function selectMeetingCells(anchor: number, index: number) {
-    const first = Math.min(anchor, index);
-    const last = Math.max(anchor, index);
+  function editMeetingTime(field: "startsAt" | "endsAt", input: string) {
     updateMeetingDraft({
-      startsAt: new Date(cellBoundaries[first]).toISOString(),
-      endsAt: new Date(cellBoundaries[last + 1]).toISOString(),
+      startsAt: meetingDraft.startsAt,
+      endsAt: meetingDraft.endsAt,
+      [field]: resolveTorontoMeetingTime(input),
     });
   }
 
-  function useCandidate({ startsAt, endsAt }: Candidate) {
+  function selectMeetingCells(anchor: number, index: number) {
+    const range = selectTorontoMeetingRange(cells, anchor, index);
+    // Keep the last input values and block saving until the user picks a valid range.
+    // 拖选无效时保留最近的时段输入，等用户重新选时后再允许保存。
+    updateMeetingDraft(range ? draftFromRange(range) : {
+      ...meetingDraft,
+      selectionError: "Select a range that avoids the disabled time slots during the clock change.",
+    });
+  }
+
+  function useCandidate(candidate: Candidate) {
     setMode("meeting");
-    updateMeetingDraft({ startsAt, endsAt });
+    updateMeetingDraft(draftFromRange(candidate));
     requestAnimationFrame(() => meetingStartInput.current?.focus());
   }
 
   function setCell(index: number, value: boolean) {
+    const range = cells[index].editable;
+    if (!range) return;
     setSelected((current) => {
       const next = new Set(current);
-      if (value) next.add(index); else next.delete(index);
+      if (value) next.add(range.start); else next.delete(range.start);
       return next;
     });
     setSaveState("idle");
@@ -505,12 +425,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }
 
   function beginSelection(index: number) {
+    const range = cells[index].editable;
+    if (!range) return;
     if (mode === "meeting") {
       drag.current = { mode: "meeting", anchor: index };
       selectMeetingCells(index, index);
       return;
     }
-    const value = !selected.has(index);
+    const value = !selected.has(range.start);
     drag.current = { mode: "availability", value };
     setCell(index, value);
   }
@@ -532,7 +454,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   async function saveAvailability() {
     const savedWeek = weekStart;
     const saveViewKey = `${projectId}|${savedWeek}`;
-    const intervals = intervalsFromCells(savedWeek, selected);
+    const intervals = intervalsFromCells(selected);
     setSaveState("saving");
     setMessage("");
     try {
@@ -566,7 +488,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       const response = await fetch(`${calendarPath}/meetings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(meetingDraft),
+        body: JSON.stringify({ startsAt: meetingDraft.startsAt.iso, endsAt: meetingDraft.endsAt.iso }),
       });
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -665,13 +587,13 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium enabled:hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               disabled={saving}
-              onClick={() => changeWeek(addDays(weekStart, -7))}>Previous week</button>
+              onClick={() => changeWeek(shiftWeek(weekStart, -1))}>Previous week</button>
             <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium enabled:hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               disabled={saving}
-              onClick={() => changeWeek(currentMonday())}>This week</button>
+              onClick={() => changeWeek(currentTorontoMonday())}>This week</button>
             <button type="button" className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium enabled:hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               disabled={saving}
-              onClick={() => changeWeek(addDays(weekStart, 7))}>Next week</button>
+              onClick={() => changeWeek(shiftWeek(weekStart, 1))}>Next week</button>
           </div>
           <p className="font-medium">Week of {weekStart}</p>
         </div>
@@ -706,19 +628,21 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                 </p>
                 <div className="flex flex-wrap items-end gap-3">
                   <label className="grid gap-1 text-sm font-medium">
-                    Starts
+                    {meetingDraft.startsAt.zone ? `Starts (${meetingDraft.startsAt.zone})` : "Starts"}
                     <input ref={meetingStartInput} type="datetime-local" required step={CELL_MINUTES * 60}
                       min={`${weekStart}T00:00`} max={`${dates[DAYS_PER_WEEK - 1]}T23:30`}
-                      value={toDateTimeInput(meetingDraft.startsAt)} disabled={saving}
+                      value={meetingDraft.startsAt.input} disabled={saving}
+                      aria-invalid={invalidStart || undefined} aria-describedby={invalidStart ? "meeting-time-error" : undefined}
                       className="rounded-md border border-slate-300 bg-white px-2.5 py-2 font-normal"
-                      onChange={(event) => updateMeetingDraft({ ...meetingDraft, startsAt: fromDateTimeInput(event.target.value) })} />
+                      onChange={(event) => editMeetingTime("startsAt", event.target.value)} />
                   </label>
                   <label className="grid gap-1 text-sm font-medium">
-                    Ends
+                    {meetingDraft.endsAt.zone ? `Ends (${meetingDraft.endsAt.zone})` : "Ends"}
                     <input type="datetime-local" required step={CELL_MINUTES * 60}
-                      value={toDateTimeInput(meetingDraft.endsAt)} disabled={saving}
+                      value={meetingDraft.endsAt.input} disabled={saving}
+                      aria-invalid={invalidEnd || undefined} aria-describedby={invalidEnd ? "meeting-time-error" : undefined}
                       className="rounded-md border border-slate-300 bg-white px-2.5 py-2 font-normal"
-                      onChange={(event) => updateMeetingDraft({ ...meetingDraft, endsAt: fromDateTimeInput(event.target.value) })} />
+                      onChange={(event) => editMeetingTime("endsAt", event.target.value)} />
                   </label>
                   <button type="submit" disabled={saving || !validMeetingRange}
                     className="rounded-md bg-indigo-700 px-4 py-2 text-sm font-semibold text-white enabled:hover:bg-indigo-800 disabled:opacity-60">
@@ -730,7 +654,16 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                     Clear meeting time
                   </button>
                 </div>
-                {hasMeetingRange && !validMeetingRange && (
+                {(invalidStart || invalidEnd) && (
+                  <p id="meeting-time-error" className="text-sm text-red-800" role="alert">
+                    {invalidStart && invalidEnd ? "The start and end times do not exist in Toronto."
+                      : invalidStart ? "The start time does not exist in Toronto." : "The end time does not exist in Toronto."}
+                  </p>
+                )}
+                {meetingDraft.selectionError && (
+                  <p className="text-sm text-red-800" role="alert">{meetingDraft.selectionError}</p>
+                )}
+                {hasMeetingRange && draftStart >= draftEnd && (
                   <p className="text-sm text-red-800" role="alert">The meeting must end after it starts.</p>
                 )}
                 {meetingSave.message && (
@@ -894,9 +827,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                       </div>
                       {dates.map((date, dayIndex) => {
                         const index = dayIndex * CELLS_PER_DAY + cell;
-                        const active = selected.has(index);
+                        const { ranges, editable } = cells[index];
+                        const active = editable !== null && selected.has(editable.start);
+                        const savedReadOnly = ranges.some((range) => range !== editable && selected.has(range.start));
                         const draftCell = mode === "meeting" && validMeetingRange
-                          && draftStart < cellBoundaries[index + 1] && draftEnd > cellBoundaries[index];
+                          && ranges.some(({ start, end }) => draftStart < end && draftEnd > start);
                         const proposed = meetingsByCell.get(index) ?? [];
                         const previousProposed = cell === 0 ? [] : meetingsByCell.get(index - 1) ?? [];
                         const showProposalMarker = proposed.some((meeting) => !previousProposed.includes(meeting));
@@ -912,20 +847,25 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           ? ` Also available: ${availableMembers.map((member) => member.name).join(", ")}.`
                           : "";
                         const proposalLabel = proposed.map((meeting) => ` Proposed meeting by ${meeting.createdByName}.`).join("");
+                        const clockChangeLabel = editable ? "" : " Unavailable for selection during the Toronto clock change.";
+                        const readOnlyLabel = savedReadOnly ? " Saved availability during the clock change." : "";
                         const tone = active
                           ? "bg-blue-600 text-white hover:bg-blue-700"
+                          : savedReadOnly ? "bg-blue-100"
                           : candidate?.fullAttendance
                             ? "bg-emerald-100 hover:bg-emerald-200"
                             : candidate
                               ? "bg-amber-100 hover:bg-amber-200"
-                              : "bg-white hover:bg-blue-50";
+                              : editable ? "bg-white hover:bg-blue-50" : "bg-slate-100";
                         const ring = candidate?.fullAttendance
                           ? "ring-1 ring-inset ring-emerald-400"
                           : candidate ? "ring-1 ring-inset ring-amber-400" : "";
 
                         return (
                           <button key={`${date}-${cell}`} type="button"
-                            aria-label={`${label}.${active ? " Selected as your availability." : ""}${draftCell ? " Selected for the meeting draft." : ""}${candidateLabel}${teammateLabel}${proposalLabel}`}
+                            aria-label={`${label}.${active ? " Selected as your availability." : ""}${draftCell ? " Selected for the meeting draft." : ""}${candidateLabel}${teammateLabel}${proposalLabel}${readOnlyLabel}${clockChangeLabel}`}
+                            aria-disabled={!editable || undefined} tabIndex={editable ? undefined : -1}
+                            title={clockChangeLabel.trim() || undefined}
                             aria-pressed={mode === "meeting" ? draftCell : active} disabled={saving}
                             className={`relative h-7 border-b border-r border-slate-200 last:border-r-0 focus:z-10 focus:outline-none focus:ring-2 focus:ring-blue-600 ${tone} ${ring}`}
                             onPointerDown={(event) => {
@@ -935,10 +875,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                             }}
                             onPointerEnter={(event) => continueSelection(index, event.buttons)}
                             onKeyDown={(event) => {
-                              if (event.key === " " || event.key === "Enter") {
+                              if (editable && (event.key === " " || event.key === "Enter")) {
                                 event.preventDefault();
                                 if (mode === "meeting") selectMeetingCells(index, index);
-                                else setCell(index, !selected.has(index));
+                                else setCell(index, !active);
                               }
                             }}>
                             {draftCell && (
