@@ -50,6 +50,11 @@ function getStorageConfig(): StorageConfig {
   return cachedConfig;
 }
 
+/** Fail fast before changing a resource's persistent deletion state. */
+export function assertStorageConfigured(): void {
+  getStorageConfig();
+}
+
 export async function createUploadUrl(
   objectKey: string,
   mimeType: string,
