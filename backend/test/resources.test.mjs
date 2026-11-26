@@ -887,8 +887,11 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           ["resource-a"],
         );
         assert.equal(rows.length, 1);
+        const state = await db.query('SELECT status FROM "Resource" WHERE id = $1', ["resource-a"]);
+        assert.equal(state.rows[0].status, "DELETING");
       } finally {
         nock.cleanAll();
+        await db.query('UPDATE "Resource" SET status = $1 WHERE id = $2', ["AVAILABLE", "resource-a"]);
 
         for (const [key, value] of Object.entries(previous)) {
           if (value === undefined) delete process.env[key];
