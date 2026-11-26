@@ -11,12 +11,15 @@ import {
 } from "@/lib/toronto-time";
 import SignInLink from "@/components/auth/SignInLink";
 import AppHeader from "@/components/layout/AppHeader";
-import { affectsCalendarWeek, parseCalendarChange } from "@/lib/calendar-events";
+import { AvailabilitySaveEvents, availabilitySaveAction, parseCalendarChange } from "@/lib/calendar-events";
+import { isRetryableCalendarStatus, readCalendarUpdate } from "@/lib/calendar-read";
+import { recoverCandidateInvitees, type CandidateErrorResponse } from "@/lib/candidate-view";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 import CalendarTimeline from "./calendar-timeline";
 
 const DURATIONS = [30, 60, 90] as const;
 const cellMilliseconds = CELL_MINUTES * 60_000;
+const savingNoticeDelayMs = 250;
 // Half-hour slots shown by default (8:00–22:00) and in the full-day view.
 // 默认显示的半小时格范围（8:00–22:00）以及全天视图的范围。
 const WORKING_SLOTS = { start: 16, end: 44 };
@@ -85,7 +88,11 @@ function draftFromRange({ startsAt, endsAt }: TimeRange): MeetingDraft {
   return { startsAt: meetingTimeFromInstant(startsAt), endsAt: meetingTimeFromInstant(endsAt) };
 }
 
-function cellsFromIntervals(cells: readonly TorontoGridCell[], intervals: CalendarInterval[]) {
+function createCalendarEventId() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) => value.toString(16).padStart(8, "0")).join("");
+}
+
+function cellsFromIntervals(cells: readonly TorontoGridCell[], intervals: TimeRange[]) {
   // Key saved selections by UTC start so both occurrences survive edits to other slots.
   // 用实际的 UTC 起点记录空闲，编辑其他时段时能保留回拨期间已保存的两次时段。
   const selected = new Set<number>();
@@ -100,6 +107,25 @@ function cellsFromIntervals(cells: readonly TorontoGridCell[], intervals: Calend
 
 function sameCells(left: ReadonlySet<number>, right: ReadonlySet<number>) {
   return left.size === right.size && [...left].every((cell) => right.has(cell));
+}
+
+function previewAttendance(range: TimeRange, inviteeIds: readonly string[], availability: CalendarInterval[]): Candidate {
+  const start = Date.parse(range.startsAt);
+  const end = Date.parse(range.endsAt);
+  const availableUserIds: string[] = [];
+  const unavailableUserIds: string[] = [];
+  for (const userId of inviteeIds) {
+    const intervals = availability.filter((interval) => interval.userId === userId)
+      .sort((left, right) => left.startsAt.localeCompare(right.startsAt));
+    let coveredUntil = start;
+    for (const interval of intervals) {
+      if (Date.parse(interval.startsAt) > coveredUntil) break;
+      coveredUntil = Math.max(coveredUntil, Date.parse(interval.endsAt));
+      if (coveredUntil >= end) break;
+    }
+    (coveredUntil >= end ? availableUserIds : unavailableUserIds).push(userId);
+  }
+  return { ...range, availableUserIds, unavailableUserIds, fullAttendance: unavailableUserIds.length === 0 };
 }
 
 function intervalsFromCells(selected: Set<number>) {
@@ -190,12 +216,13 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   // The side panel shows Find time whenever no other view is open.
   // 侧边面板在没有打开其他视图时显示 Find time。
   const [panel, setPanel] = useState<CalendarPanel | null>(null);
-  const [previewCandidate, setPreviewCandidate] = useState<Candidate | null>(null);
+  const [previewRange, setPreviewRange] = useState<TimeRange | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [members, setMembers] = useState<CalendarMember[]>([]);
   const [availability, setAvailability] = useState<CalendarInterval[]>([]);
   const [meetingSlots, setMeetingSlots] = useState<MeetingSlot[]>([]);
   const [calendarRefresh, setCalendarRefresh] = useState(0);
+  const [availabilitySaveEvents] = useState(() => new AvailabilitySaveEvents());
   const [meetingDrafts, setMeetingDrafts] = useState<Record<string, MeetingDraft>>({});
   const [meetingSave, setMeetingSave] = useState<{ state: SaveState; message: string }>({ state: "idle", message: "" });
   const [cancellation, setCancellation] = useState<MeetingCancellation | null>(null);
@@ -210,6 +237,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [calendarRevision, setCalendarRevision] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [savingNoticeReady, setSavingNoticeReady] = useState(false);
   const [message, setMessage] = useState("");
   const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
   // Reset per-week UI during render when the URL moves to another week, so no frame shows the
@@ -219,7 +247,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   if (shownWeekStart !== weekStart) {
     setShownWeekStart(weekStart);
     setPanel(null);
-    setPreviewCandidate(null);
+    setPreviewRange(null);
     setMeetingSave({ state: "idle", message: "" });
     setCancellationMessage("");
     setLoadState("loading");
@@ -229,14 +257,17 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const meetingsButton = useRef<HTMLButtonElement>(null);
   const meetingStartInput = useRef<HTMLInputElement>(null);
+  const meetingSaveInFlight = useRef(false);
   const cancellationDialog = useRef<HTMLDialogElement>(null);
-  // One sequence for every read of the shared week (meetings, roster, saved availability) and for local meeting
+  // One sequence for every read of the shared week (meetings, roster, saved availability) and for local
   // writes, so a slower read never replaces data from a later read or a confirmed write.
-  // 共享周数据（会议、成员、已保存空闲）的每次读取和本地会议写入共用一个序号，
+  // 共享周数据（会议、成员、已保存空闲）的每次读取和本地写入共用一个序号，
   // 较慢的读取不会覆盖之后读取或写入确认的数据。
-  const calendarReads = useRef({ started: 0, applied: 0 });
-  // The current user's saved cells as last read from the server. A selection equal to this has no unsaved edits.
-  // 最近一次从服务端读取的当前用户已保存的格子。选择与之相同时表示没有未保存的修改。
+  const calendarReads = useRef({ started: 0, applied: 0, latestLoad: 0 });
+  const completedCalendarRefresh = useRef(0);
+  const calendarClientId = useRef<string | null>(null);
+  // The current user's last confirmed saved cells. A selection equal to this has no unsaved edits.
+  // 当前用户最近一次确认已保存的格子。选择与之相同时表示没有未保存的修改。
   const ownSavedCells = useRef<Set<number>>(new Set());
   const candidateQueryLoaded = useRef<string | null>(null);
   const projectPath = `/api/projects/${encodeURIComponent(projectId)}`;
@@ -247,6 +278,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   activeViewKeyRef.current = activeViewKey;
   const weekStartRef = useRef(weekStart);
   weekStartRef.current = weekStart;
+  const visibleMemberIdsRef = useRef(visibleMemberIds);
+  visibleMemberIdsRef.current = visibleMemberIds;
 
   const { dates, cells } = useMemo(() => buildTorontoWeekGrid(weekStart), [weekStart]);
   const meetingDraft = meetingDrafts[weekStart] ?? emptyMeetingDraft;
@@ -257,14 +290,31 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const invalidEnd = Boolean(meetingDraft.endsAt.input && !meetingDraft.endsAt.iso);
   const hasMeetingRange = Boolean(meetingDraft.startsAt.iso && meetingDraft.endsAt.iso);
   const validMeetingRange = draftStart < draftEnd && !meetingDraft.selectionError;
-  const saving = saveState === "saving" || meetingSave.state === "saving" || cancellation?.pending === true;
+  const savingAvailability = saveState === "saving";
+  const showSavingNotice = savingAvailability && savingNoticeReady;
+  const savingProposedMeeting = meetingSave.state === "saving";
+  const showMeetingSavingNotice = savingProposedMeeting && savingNoticeReady;
+  const savingDraft = savingAvailability || savingProposedMeeting;
+  const cancellingMeeting = cancellation?.pending === true;
+  const savingMeeting = savingProposedMeeting || cancellingMeeting;
+  const saving = savingAvailability || savingMeeting;
+  const selectionDisabled = savingMeeting || (mode === "availability" && savingAvailability);
   const cancellationRange = cancellation && formatMeetingRange(cancellation.meeting.startsAt, cancellation.meeting.endsAt);
   const finderOpen = panel === null || panel.kind === "finder";
   const visibleSlots = showFullDay ? FULL_DAY_SLOTS : WORKING_SLOTS;
+  const previewCandidate = useMemo(() => previewRange && visibleMemberIds?.length
+    ? previewAttendance(previewRange, visibleMemberIds, availability)
+    : null, [previewRange, visibleMemberIds, availability]);
 
   useEffect(() => {
     if (panel) panelHeading.current?.focus({ preventScroll: true });
   }, [panel]);
+
+  useEffect(() => {
+    if (!savingDraft) return;
+    const timer = window.setTimeout(() => setSavingNoticeReady(true), savingNoticeDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [savingDraft]);
 
   // Write the default week into a URL that has none or an invalid one, so reloads and sign-in links keep it.
   // URL 缺少周次或周次无效时写入默认周次，刷新页面或登录返回时仍是同一周。
@@ -298,7 +348,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     setAvailability(calendar.availability);
     // Keep the member filter; drop only people who left the project.
     // 保留成员筛选，只移除已离开项目的成员。
-    setVisibleMemberIds((current) => current === null ? rosterIds : current.filter((id) => rosterIds.includes(id)));
+    setVisibleMemberIds((current) => {
+      if (current === null) return rosterIds;
+      const remaining = current.filter((id) => rosterIds.includes(id));
+      return remaining.length === current.length ? current : remaining;
+    });
     // Suggested times are refetched from the server, which ranks saved availability only.
     // 推荐时段从服务端重新获取，服务端只根据已保存的空闲排序。
     setCalendarRevision((revision) => revision + 1);
@@ -313,10 +367,12 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const showAccessIssue = useCallback((issue: AccessIssue) => {
     drag.current = null;
     cancellationDialog.current?.close();
-    calendarReads.current.applied = ++calendarReads.current.started;
+    const sequence = ++calendarReads.current.started;
+    calendarReads.current.applied = sequence;
+    calendarReads.current.latestLoad = sequence;
     setCancellation(null);
     setPanel(null);
-    setPreviewCandidate(null);
+    setPreviewRange(null);
     setCurrentUserId("");
     setMembers([]);
     setAvailability([]);
@@ -335,28 +391,17 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     setLoadState("error");
   }, []);
 
-  const loadCalendar = useCallback(async (
-    signal?: AbortSignal,
-    requestedWeek = weekStart,
-    afterSave = false,
-  ): Promise<boolean> => {
+  const loadCalendar = useCallback(async (signal?: AbortSignal) => {
     const sequence = ++calendarReads.current.started;
-    const requestKey = `${projectId}|${requestedWeek}`;
-    const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === requestKey;
-    if (isCurrentView()) {
-      setLoadState("loading");
-      if (!afterSave) {
-        setSaveState("idle");
-        setMessage("");
-      }
-    }
+    calendarReads.current.latestLoad = sequence;
+    const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === activeViewKey;
+    setLoadState("loading");
+    setSaveState("idle");
+    setMessage("");
     try {
       const [sessionResponse, calendarResponse] = await Promise.all([
         fetch("/api/auth/get-session", { cache: "no-store", signal }),
-        fetch(`${calendarPath}?weekStart=${requestedWeek}`, {
-          cache: "no-store",
-          signal,
-        }),
+        fetch(calendarWeekPath, { cache: "no-store", signal }),
       ]);
       if (!sessionResponse.ok) throw new Error(responseMessage(sessionResponse.status, "Could not read your session."));
       if (calendarResponse.status === 401) throw new CalendarAccessError("unauthorized");
@@ -370,12 +415,12 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       const userId = session?.user?.id;
       if (!userId) throw new CalendarAccessError("unauthorized");
       if (calendar.timeZone !== TIME_ZONE) throw new Error(`Unsupported calendar time zone: ${calendar.timeZone}`);
-      if (!isCurrentView()) return false;
+      if (!isCurrentView()) return;
 
       setCurrentUserId(userId);
-      // A full load (opening a week, retrying, or after this user's own save) resets the grid to what is saved.
+      // A full load (opening a week or retrying) resets the grid to what is saved.
       // If a newer live read already applied, keep its shared data and its copy of this user's saved cells.
-      // 完整加载（打开某周、重试或本人保存后）会把网格重置为已保存的内容。
+      // 完整加载（打开某周或重试）会把网格重置为已保存的内容。
       // 若较新的实时读取已经应用，则保留它的共享数据及其中当前用户已保存的格子。
       if (applySharedWeek(sequence, calendar)) {
         ownSavedCells.current = cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === userId));
@@ -383,29 +428,25 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setSelected(new Set(ownSavedCells.current));
       setAccessIssue(null);
       setLoadState("ready");
-      return true;
     } catch (error) {
-      if (!isCurrentView()) return false;
+      if (!isCurrentView()) return;
       if (error instanceof CalendarAccessError) {
         showAccessIssue(error.issue);
-        if (afterSave) setMessage(`Availability was saved, but the calendar could not be refreshed. ${error.message}`);
-        return false;
+        return;
       }
       const detail = error instanceof Error ? error.message : "Could not load availability.";
       setCurrentUserId("");
       setAccessIssue(null);
       setLoadState("error");
-      if (afterSave) setSaveState("error");
-      setMessage(afterSave ? `Availability was saved, but the calendar could not be refreshed. ${detail}` : detail);
-      return false;
+      setMessage(detail);
     }
-  }, [applySharedWeek, calendarPath, cells, projectId, showAccessIssue, weekStart]);
+  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, showAccessIssue]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadCalendar(controller.signal, weekStart);
+    void loadCalendar(controller.signal);
     return () => controller.abort();
-  }, [loadCalendar, weekStart]);
+  }, [loadCalendar]);
 
   /**
    * Reread the current week after a live change, a reconnect, or this user's meeting write.
@@ -413,19 +454,19 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
    * 在实时变更、重新连接或本人会议写入后重新读取当前周。
    * 其他成员已保存的空闲、回复状态和会议会更新；当前用户在网格中尚未保存的修改保持不变。
    */
-  const refreshCalendar = useCallback(async (signal?: AbortSignal) => {
+  const refreshCalendar = useCallback(async (signal: AbortSignal) => {
     const sequence = ++calendarReads.current.started;
-    const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === activeViewKey;
+    const isCurrentView = () => !signal.aborted && activeViewKeyRef.current === activeViewKey;
     try {
-      const response = await fetch(calendarWeekPath, { cache: "no-store", signal });
+      const result = await readCalendarUpdate<CalendarResponse>(calendarWeekPath, signal);
       if (!isCurrentView()) return false;
-      if (response.status === 401 || response.status === 403) {
-        showAccessIssue(response.status === 401 ? "unauthorized" : "forbidden");
+      if (result.status === 401 || result.status === 403) {
+        showAccessIssue(result.status === 401 ? "unauthorized" : "forbidden");
         return false;
       }
-      if (!response.ok) return false;
-      const calendar = (await response.json()) as CalendarResponse;
-      if (!isCurrentView() || calendar.timeZone !== TIME_ZONE) return false;
+      if (!result.ok) return false;
+      const calendar = result.payload;
+      if (calendar.timeZone !== TIME_ZONE) return false;
       if (!applySharedWeek(sequence, calendar)) return true;
       const previousSaved = ownSavedCells.current;
       const saved = cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === currentUserId));
@@ -443,7 +484,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   useEffect(() => {
     if (!currentUserId) return;
-    const stream = new EventSource(`${projectPath}/events`);
+    const clientId = calendarClientId.current ??= createCalendarEventId();
+    const stream = new EventSource(`${projectPath}/events?clientId=${clientId}`);
     const requestRefresh = () => setCalendarRefresh((current) => current + 1);
     // The initial connection and reconnects both close gaps where events could have been missed.
     // 首次连上和每次重连都补读，取回断开期间的空闲和会议变更。
@@ -451,7 +493,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     // Availability saved for another week does not change this view; meetings may span weeks.
     // 其他周的空闲保存不影响当前视图；会议可能跨周，因此总是补读。
     stream.addEventListener("calendar.changed", (event) => {
-      if (affectsCalendarWeek(parseCalendarChange(event.data), weekStartRef.current)) requestRefresh();
+      if (availabilitySaveEvents.shouldRefresh(parseCalendarChange(event.data), weekStartRef.current, calendarReads.current.latestLoad)) {
+        requestRefresh();
+      }
     });
     // A reread that failed while the device was offline is retried when the connection comes back,
     // even if the event stream itself stayed open.
@@ -461,14 +505,18 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       stream.close();
       window.removeEventListener("online", requestRefresh);
     };
-  }, [currentUserId, projectPath]);
+  }, [availabilitySaveEvents, currentUserId, projectPath]);
 
   useEffect(() => {
-    if (calendarRefresh === 0 || loadState !== "ready") return;
+    if (loadState !== "ready" || savingDraft || calendarRefresh === completedCalendarRefresh.current) return;
     const controller = new AbortController();
-    void refreshCalendar(controller.signal);
+    // Defer peer updates during a save and retry any read interrupted by that save.
+    // 保存期间暂缓其他窗口的更新，保存结束后补读被打断的请求。
+    void refreshCalendar(controller.signal).then((refreshed) => {
+      if (refreshed && !controller.signal.aborted) completedCalendarRefresh.current = calendarRefresh;
+    });
     return () => controller.abort();
-  }, [loadState, calendarRefresh, refreshCalendar]);
+  }, [loadState, savingDraft, calendarRefresh, refreshCalendar]);
 
   useEffect(() => {
     // Results kept while the finder was closed may be stale, so reopening shows the loading state again.
@@ -498,41 +546,56 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     // A changed filter shows the loading state, and aborting the previous request keeps its result off screen.
     // 同一周、时长和成员的实时刷新在新结果到达前保留当前列表。
     // 筛选变化时显示加载状态；上一次请求会被取消，其结果不会显示。
-    if (candidateQueryLoaded.current !== queryKey) {
+    const hasResults = candidateQueryLoaded.current === queryKey;
+    if (!hasResults) {
       candidateQueryLoaded.current = null;
       setCandidateState("loading");
       setCandidateMessage("");
     }
-    fetch(`${calendarPath}/candidates?${query}`, {
-      cache: "no-store",
-      signal: controller.signal,
-    }).then(async (response) => {
+    const showCandidateError = (message: string) => {
+      candidateQueryLoaded.current = null;
+      setCandidates([]);
+      setHasFullAttendance(false);
+      setCandidateState("error");
+      setCandidateMessage(message);
+    };
+    readCalendarUpdate<CandidatesResponse>(`${calendarPath}/candidates?${query}`, controller.signal).then((result) => {
+      if (controller.signal.aborted) return null;
       // This read has no origin check, so 403 always means the membership is gone.
       // 该读取接口不做来源校验，因此 403 只表示成员资格已失效。
-      if (response.status === 401) throw new CalendarAccessError("unauthorized");
-      if (response.status === 403) throw new CalendarAccessError("forbidden");
-      const payload = (await response.json().catch(() => null)) as (CandidatesResponse & { error?: string }) | null;
-      if (!response.ok) {
-        throw new Error(responseMessage(response.status, payload?.error ?? "Could not load suggested times."));
+      if (result.status === 401) throw new CalendarAccessError("unauthorized");
+      if (result.status === 403) throw new CalendarAccessError("forbidden");
+      if (result.ok) return result.payload;
+      const payload = result.payload as CandidateErrorResponse | null;
+      const recovery = recoverCandidateInvitees(result.status, payload, visibleMemberIds);
+      if (recovery) {
+        candidateQueryLoaded.current = null;
+        setMembers(recovery.members);
+        setVisibleMemberIds((current) => current === visibleMemberIds ? recovery.ids : current);
+        setCandidateState("idle");
+        setCandidateMessage("");
+        return null;
       }
-      return payload as CandidatesResponse;
+      const message = responseMessage(result.status, payload?.error ?? "Could not load suggested times.");
+      if (isRetryableCalendarStatus(result.status)) throw new Error(message);
+      showCandidateError(message);
+      return null;
     }).then((payload) => {
-      if (controller.signal.aborted) return;
+      if (!payload || controller.signal.aborted) return;
       candidateQueryLoaded.current = queryKey;
       setCandidates(payload.candidates);
       setHasFullAttendance(payload.hasFullAttendance);
       setCandidateState("ready");
+      setCandidateMessage("");
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       if (error instanceof CalendarAccessError) {
         showAccessIssue(error.issue);
         return;
       }
-      candidateQueryLoaded.current = null;
-      setCandidates([]);
-      setHasFullAttendance(false);
-      setCandidateState("error");
-      setCandidateMessage(error instanceof Error ? error.message : "Could not load suggested times.");
+      const message = error instanceof Error ? error.message : "Could not load suggested times.";
+      if (hasResults) setCandidateMessage(message);
+      else showCandidateError(message);
     });
     return () => controller.abort();
   }, [calendarPath, calendarRevision, duration, finderOpen, loadState, showAccessIssue, visibleMemberIds, weekStart]);
@@ -625,9 +688,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     });
   }
 
-  function useCandidate(candidate: Candidate) {
+  function useCandidate(candidate: TimeRange) {
     setPanel(null);
-    setPreviewCandidate(null);
+    setPreviewRange(null);
     setMode("meeting");
     updateMeetingDraft(draftFromRange(candidate));
     requestAnimationFrame(() => meetingStartInput.current?.focus());
@@ -675,7 +738,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   function continueSelection(index: number, buttons: number) {
     const selection = drag.current;
-    if (buttons !== 1 || saving || selection?.mode !== mode) return;
+    if (buttons !== 1 || selectionDisabled || selection?.mode !== mode) return;
     if (selection.mode === "meeting") {
       selectMeetingCells(selection.anchor, index);
       return;
@@ -696,7 +759,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   function updateVisibleMembers(ids: string[]) {
     setVisibleMemberIds(ids);
-    setPreviewCandidate(null);
+    setPreviewRange(null);
     candidateQueryLoaded.current = null;
     setCandidateState("idle");
   }
@@ -707,44 +770,81 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }
 
   async function saveAvailability() {
-    const savedWeek = weekStart;
-    const saveViewKey = `${projectId}|${savedWeek}`;
+    if (saving || !currentUserId) return;
+    const savedView = { key: activeViewKey, load: calendarReads.current.latestLoad };
+    const saveAction = (outcome: "saved" | "failed") => availabilitySaveAction(savedView, {
+      key: activeViewKeyRef.current, load: calendarReads.current.latestLoad,
+    }, outcome);
+    const clientId = calendarClientId.current ??= createCalendarEventId();
+    const saveId = createCalendarEventId();
     const intervals = intervalsFromCells(selected);
+    drag.current = null;
+    setSavingNoticeReady(false);
+    if (saveState === "error") setMessage("");
     setSaveState("saving");
-    setMessage("");
+    availabilitySaveEvents.start(saveId, savedView.load);
+    let applied = false;
     try {
       const response = await fetch(`${calendarPath}/availability`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ weekStart: savedWeek, intervals }),
+        headers: { "Content-Type": "application/json", "X-Calendar-Client-Id": clientId, "X-Calendar-Save-Id": saveId },
+        body: JSON.stringify({ weekStart, intervals }),
       });
       // 401, or a 403 confirmed by the membership check, leaves the calendar; other 403s keep the server's reason.
       // 401 或经成员资格复核确认的 403 会退出周历；其他 403 显示服务端给出的原因。
       await throwIfProjectAccessLost(projectId, response);
-      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      const payload = (await response.json().catch(() => null)) as { intervals?: TimeRange[]; error?: string } | null;
       if (!response.ok) throw new Error(payload?.error ?? "Could not save availability.");
-      if (activeViewKeyRef.current !== saveViewKey) return;
-      setPreviewCandidate(null);
-      const savedMessage = intervals.length === 0 ? "Saved: no availability this week." : "Availability saved.";
-      const refreshed = await loadCalendar(undefined, savedWeek, true);
-      if (!refreshed || activeViewKeyRef.current !== saveViewKey) return;
-      setSaveState("saved");
-      setMessage(savedMessage);
-    } catch (error) {
-      if (activeViewKeyRef.current !== saveViewKey) return;
-      const issue = accessIssueOf(error);
-      if (issue) {
-        showAccessIssue(issue);
+      const action = saveAction("saved");
+      if (action === "ignore") return;
+      if (action === "refresh") {
+        setCalendarRefresh((revision) => revision + 1);
         return;
       }
-      setSaveState("error");
-      setMessage(error instanceof Error ? error.message : "Could not save availability.");
+      if (!Array.isArray(payload?.intervals)) throw new Error("Availability was saved, but its response could not be read.");
+
+      const saved = payload.intervals.map((interval) => ({ ...interval, userId: currentUserId }));
+      calendarReads.current.applied = ++calendarReads.current.started;
+      const savedCells = cellsFromIntervals(cells, saved);
+      if (!sameCells(ownSavedCells.current, savedCells)) {
+        setAvailability((current) => [...current.filter(({ userId }) => userId !== currentUserId), ...saved]);
+        if (visibleMemberIdsRef.current?.includes(currentUserId)) setCalendarRevision((revision) => revision + 1);
+      }
+      ownSavedCells.current = savedCells;
+      setSelected((current) => sameCells(current, savedCells) ? current : new Set(savedCells));
+      setMembers((current) => current.some((member) => member.userId === currentUserId && !member.hasSubmitted)
+        ? current.map((member) => member.userId === currentUserId ? { ...member, hasSubmitted: true } : member)
+        : current);
+      setSaveState("saved");
+      setMessage(saved.length === 0 ? "Saved: no availability this week." : "Availability saved.");
+      applied = true;
+    } catch (error) {
+      const action = saveAction("failed");
+      if (action === "ignore") return;
+      if (action === "report-and-refresh") {
+        const issue = accessIssueOf(error);
+        if (issue) {
+          showAccessIssue(issue);
+          return;
+        }
+        setSaveState("error");
+        setMessage(error instanceof Error ? error.message : "Could not save availability.");
+      }
+      // A lost response can hide a committed save, including after reopening the same week.
+      // 响应丢失时保存可能已经提交，切回同一周后也需要补读。
+      setCalendarRefresh((revision) => revision + 1);
+    } finally {
+      availabilitySaveEvents.finish(saveId, applied);
     }
   }
 
   async function saveMeeting() {
-    if (saving || !validMeetingRange) return;
-    const saveViewKey = activeViewKey;
+    if (saving || meetingSaveInFlight.current || !validMeetingRange) return;
+    meetingSaveInFlight.current = true;
+    const saveLoad = calendarReads.current.latestLoad;
+    const isCurrentSave = () => activeViewKeyRef.current === activeViewKey && calendarReads.current.latestLoad === saveLoad;
+    drag.current = null;
+    setSavingNoticeReady(false);
     setMeetingSave({ state: "saving", message: "" });
     // Show only the latest meeting result.
     // 只显示最近一次会议操作的结果。
@@ -761,28 +861,26 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         throw new Error(payload?.error ?? "Could not save the proposed meeting.");
       }
       const meeting = (await response.json()) as MeetingSlot;
-      if (activeViewKeyRef.current !== saveViewKey) return;
+      setMeetingDrafts((current) => current[weekStart] === meetingDraft
+        ? { ...current, [weekStart]: emptyMeetingDraft }
+        : current);
+      if (!isCurrentSave()) return;
       calendarReads.current.applied = ++calendarReads.current.started;
       setMeetingSlots((current) => current.some(({ id }) => id === meeting.id)
         ? current
         : [...current, meeting].sort((left, right) => left.startsAt.localeCompare(right.startsAt)));
-      setMeetingDrafts((current) => ({ ...current, [weekStart]: emptyMeetingDraft }));
+      setMeetingSave({ state: "saved", message: "Proposed meeting saved." });
     } catch (error) {
+      if (!isCurrentSave()) return;
       const issue = accessIssueOf(error);
-      if (activeViewKeyRef.current === saveViewKey && issue) {
+      if (issue) {
         showAccessIssue(issue);
-      } else if (activeViewKeyRef.current === saveViewKey) {
+      } else {
         setMeetingSave({ state: "error", message: error instanceof Error ? error.message : "Could not save the proposed meeting." });
       }
-      return;
+    } finally {
+      meetingSaveInFlight.current = false;
     }
-
-    const refreshed = await refreshCalendar();
-    if (activeViewKeyRef.current !== saveViewKey) return;
-    setMeetingSave({
-      state: "saved",
-      message: refreshed ? "Proposed meeting saved." : "Proposed meeting saved. Reload the calendar to see other recent proposals.",
-    });
   }
 
   function confirmCancellation(meeting: MeetingSlot) {
@@ -818,7 +916,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       // 替换之前的 "Proposed meeting saved."，只显示最近一次的结果。
       setMeetingSave({ state: "idle", message: "" });
       setCancellationMessage("Proposed meeting cancelled.");
-      void refreshCalendar();
+      setCalendarRefresh((revision) => revision + 1);
     } catch (error) {
       const issue = accessIssueOf(error);
       if (activeViewKeyRef.current === cancelViewKey && issue) {
@@ -871,7 +969,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     });
     if (outside) setShowFullDay(true);
     setMode("availability");
-    setPreviewCandidate(candidate);
+    setPreviewRange({ startsAt: candidate.startsAt, endsAt: candidate.endsAt });
     if (panel) closePanel();
   }
 
@@ -894,11 +992,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           </div>
           {loadState === "ready" && (
             <button type="button" className={`${mode === "meeting" ? secondaryButton : primaryButton} w-full sm:w-auto`}
-              disabled={saving} aria-controls={mode === "meeting" ? "meeting-composer" : undefined}
+              disabled={savingMeeting} aria-controls={mode === "meeting" ? "meeting-composer" : undefined}
               onClick={() => {
                 drag.current = null;
                 setPanel(null);
-                setPreviewCandidate(null);
+                setPreviewRange(null);
                 setMode(mode === "meeting" ? "availability" : "meeting");
               }}>
               {mode === "meeting" ? "Back to availability" : <><span aria-hidden="true">+</span> Propose meeting</>}
@@ -910,11 +1008,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           <section aria-label="Calendar workspace" className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-b border-slate-200 px-3 py-3 sm:px-4">
               <div role="group" aria-label="Week navigation" className="flex items-center gap-1">
-                <button type="button" aria-label="Previous week" className={`${secondaryButton} w-9 px-0`} disabled={saving}
+                <button type="button" aria-label="Previous week" className={`${secondaryButton} w-9 px-0`} disabled={savingMeeting}
                   onClick={() => changeWeek(shiftWeek(weekStart, -1))}>‹</button>
-                <button type="button" className={secondaryButton} disabled={saving}
+                <button type="button" className={secondaryButton} disabled={savingMeeting}
                   onClick={() => changeWeek(currentTorontoMonday())}>This week</button>
-                <button type="button" aria-label="Next week" className={`${secondaryButton} w-9 px-0`} disabled={saving}
+                <button type="button" aria-label="Next week" className={`${secondaryButton} w-9 px-0`} disabled={savingMeeting}
                   onClick={() => changeWeek(shiftWeek(weekStart, 1))}>›</button>
               </div>
               <h2 aria-live="polite" className="text-sm font-semibold sm:text-base">{formatWeekRange(weekStart)}</h2>
@@ -964,7 +1062,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                 {accessIssue === "unauthorized" && <SignInLink className="mt-3" />}
                 {accessIssue === null && (
                   <button type="button" className="mt-2 text-sm font-medium underline"
-                    onClick={() => void loadCalendar(undefined, weekStart)}>Try again</button>
+                    onClick={() => void loadCalendar()}>Try again</button>
                 )}
               </div>
             )}
@@ -980,7 +1078,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
                 <div className="overflow-x-auto">
                   <CalendarTimeline
-                    dates={dates} cells={cells} selected={selected} selectionMode={mode} disabled={saving}
+                    dates={dates} cells={cells} selected={selected} selectionMode={mode}
+                    disabled={savingMeeting} selectionDisabled={selectionDisabled}
                     meetingsByCell={meetingsByCell} otherAvailabilityByCell={otherAvailabilityByCell}
                     visibleSlots={visibleSlots}
                     draft={mode === "meeting" && validMeetingRange ? { start: draftStart, end: draftEnd } : null}
@@ -1011,7 +1110,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           <button type="button" className="rounded py-1 font-semibold text-blue-700 hover:underline"
                             onClick={() => useCandidate(previewCandidate)}>Use this time</button>
                           <button type="button" className="rounded py-1 text-slate-600 hover:underline"
-                            onClick={() => setPreviewCandidate(null)}>Clear preview</button>
+                            onClick={() => setPreviewRange(null)}>Clear preview</button>
                         </div>
                       ) : (
                         <p className="flex flex-wrap items-center gap-x-2 font-medium text-slate-700">
@@ -1020,17 +1119,23 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           <span className="font-normal text-slate-500">· {hasUnsavedEdits ? "Unsaved changes" : "No unsaved changes"}</span>
                         </p>
                       )}
-                      {message && (
-                        <p className={saveState === "error" ? "mt-0.5 text-red-700" : "mt-0.5 text-emerald-700"}
-                          role={saveState === "error" ? "alert" : "status"}>{message}</p>
-                      )}
+                      <p className={`mt-0.5 min-h-5 ${saveState === "error" ? "text-red-700"
+                        : showSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
+                        role={saveState === "error" ? "alert" : "status"}>
+                        {showSavingNotice ? "Saving availability…" : message}
+                      </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" className={secondaryButton} disabled={saving || selected.size === 0}
-                        onClick={() => { setSelected(new Set()); setSaveState("idle"); setMessage(""); }}>Clear all</button>
-                      <button type="button" className={primaryButton} disabled={saving}
-                        onClick={() => void saveAvailability()}>
-                        {saveState === "saving" ? "Saving…" : "Save availability"}
+                      <button type="button" className={secondaryButton} disabled={savingMeeting || selected.size === 0}
+                        aria-disabled={savingAvailability || undefined} onClick={() => {
+                          if (saving) return;
+                          setSelected(new Set());
+                          setSaveState("idle");
+                          setMessage("");
+                        }}>Clear all</button>
+                      <button type="button" className={primaryButton} disabled={savingMeeting}
+                        aria-disabled={savingAvailability || undefined} onClick={() => void saveAvailability()}>
+                        Save availability
                       </button>
                     </div>
                   </div>
@@ -1039,29 +1144,36 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                     className="rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4"
                     onSubmit={(event) => { event.preventDefault(); void saveMeeting(); }}>
                     <div className="flex flex-wrap items-end gap-2.5">
-                      <label className="grid gap-0.5 text-xs font-medium">
+                      <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
                         {meetingDraft.startsAt.zone ? "Starts (" + meetingDraft.startsAt.zone + ")" : "Starts"}
                         <input ref={meetingStartInput} type="datetime-local" required step={CELL_MINUTES * 60}
                           min={weekStart + "T00:00"} max={dates[DAYS_PER_WEEK - 1] + "T23:30"}
-                          className={field} value={meetingDraft.startsAt.input} disabled={saving}
+                          className={`${field} min-w-0 w-full`} value={meetingDraft.startsAt.input}
+                          disabled={cancellingMeeting} readOnly={savingProposedMeeting}
                           aria-invalid={invalidStart || undefined} aria-describedby={invalidStart ? "meeting-time-error" : undefined}
                           onChange={(event) => editMeetingTime("startsAt", event.currentTarget.value)} />
                       </label>
-                      <label className="grid gap-0.5 text-xs font-medium">
+                      <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
                         {meetingDraft.endsAt.zone ? "Ends (" + meetingDraft.endsAt.zone + ")" : "Ends"}
-                        <input type="datetime-local" required step={CELL_MINUTES * 60} className={field}
-                          value={meetingDraft.endsAt.input} disabled={saving}
+                        <input type="datetime-local" required step={CELL_MINUTES * 60} className={`${field} min-w-0 w-full`}
+                          value={meetingDraft.endsAt.input} disabled={cancellingMeeting} readOnly={savingProposedMeeting}
                           aria-invalid={invalidEnd || undefined} aria-describedby={invalidEnd ? "meeting-time-error" : undefined}
                           onChange={(event) => editMeetingTime("endsAt", event.currentTarget.value)} />
                       </label>
-                      <button type="submit" className={primaryButton} disabled={saving || !validMeetingRange}>
-                        {meetingSave.state === "saving" ? "Saving…" : "Save proposed meeting"}
+                      <button type="submit" className={`${primaryButton}${validMeetingRange ? "" : " opacity-50"}`}
+                        disabled={cancellingMeeting} aria-disabled={saving || !validMeetingRange || undefined}
+                        onClick={(event) => { if (saving || !validMeetingRange) event.preventDefault(); }}>
+                        Save proposed meeting
                       </button>
-                      <button type="button" className={secondaryButton} disabled={saving || !hasMeetingDraft}
-                        onClick={() => updateMeetingDraft(emptyMeetingDraft)}>Clear meeting time</button>
-                      {meetingSave.message && <p className={meetingSave.state === "error" ? "text-sm text-red-700" : "text-sm text-emerald-700"}
-                        role={meetingSave.state === "error" ? "alert" : "status"}>{meetingSave.message}</p>}
+                      <button type="button" className={secondaryButton} disabled={cancellingMeeting || !hasMeetingDraft}
+                        aria-disabled={savingProposedMeeting || undefined}
+                        onClick={() => { if (!savingMeeting) updateMeetingDraft(emptyMeetingDraft); }}>Clear meeting time</button>
                     </div>
+                    <p className={`mt-1 min-h-5 text-sm ${meetingSave.state === "error" ? "text-red-700"
+                      : showMeetingSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
+                      role={meetingSave.state === "error" ? "alert" : "status"}>
+                      {showMeetingSavingNotice ? "Saving proposed meeting…" : meetingSave.message}
+                    </p>
                     {meetingDraft.selectionError && <p className="mt-1 text-sm text-red-700" role="alert">{meetingDraft.selectionError}</p>}
                     {(invalidStart || invalidEnd) && <p id="meeting-time-error" className="mt-1 text-sm text-red-700" role="alert">
                       Choose a valid Toronto date and time.
@@ -1083,7 +1195,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                   ["meetings", "Meetings", meetingSlots.length],
                   ["members", "Members", `${visibleCount}/${members.length}`],
                 ] as const).map(([kind, label, count]) => (
-                  <button key={kind} type="button" disabled={saving}
+                  <button key={kind} type="button" disabled={savingMeeting}
                     ref={kind === "meetings" ? meetingsButton : undefined}
                     aria-pressed={activeTab === kind} aria-controls="calendar-panel"
                     className={`-mb-px flex flex-1 items-center justify-center gap-1.5 border-b-2 px-1 py-3 text-sm disabled:opacity-50 ${activeTab === kind
@@ -1123,14 +1235,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                             className={`${chip} ${duration === minutes ? chipOn : chipOff}`}
                             onClick={() => {
                               setDuration(minutes);
-                              setPreviewCandidate(null);
+                              setPreviewRange(null);
                             }}>{minutes} min</button>
                         ))}
                       </div>
                     </div>
                     <div>
                       <p className="mb-1.5 text-xs font-medium text-slate-600">Who needs to attend</p>
-                      <button type="button" className={`${chip} ${chipOn}`} disabled={saving}
+                      <button type="button" className={`${chip} ${chipOn}`} disabled={savingMeeting}
                         onClick={(event) => openPanel({ kind: "members" }, event.currentTarget)}>
                         {visibleCount === members.length ? `Everyone · ${members.length}` : `${visibleCount} of ${members.length} people`}
                       </button>
@@ -1143,6 +1255,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                       {visibleCount === 0 && <p className="mt-2 text-sm text-amber-800">Select at least one person in Members to see suggested times.</p>}
                       {candidateState === "loading" && <p className="mt-2 text-sm text-slate-600">Finding times…</p>}
                       {candidateState === "error" && <p className="mt-2 text-sm text-red-700" role="alert">{candidateMessage}</p>}
+                      {candidateState === "ready" && candidateMessage && (
+                        <p className="mt-2 text-sm text-amber-800">
+                          Suggested times may be out of date. {" "}
+                          <button type="button" className="font-medium underline" onClick={() => setCalendarRevision((revision) => revision + 1)}>
+                            Retry update
+                          </button>
+                        </p>
+                      )}
                       {candidateState === "ready" && candidates.length === 0 && (
                         <p className="mt-2 text-sm text-slate-600">No matching times found.</p>
                       )}
@@ -1169,7 +1289,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                                     <div aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
                                       <div className="h-full rounded-full bg-violet-500" style={{ width: `${share}%` }} />
                                     </div>
-                                    <button type="button" className={`${secondaryButton} min-h-8 py-1`} disabled={saving}
+                                    <button type="button" className={`${secondaryButton} min-h-8 py-1`} disabled={savingMeeting}
                                       aria-label={"Preview " + formatCandidate(candidate)}
                                       onClick={() => previewTime(candidate)}>Preview</button>
                                   </div>
@@ -1188,9 +1308,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p role="status" className="text-sm text-slate-600">{visibleCount} of {members.length} selected</p>
                       <div className="flex gap-3">
-                        <button type="button" className={textLink} disabled={saving || visibleCount === members.length}
+                        <button type="button" className={textLink} disabled={savingMeeting || visibleCount === members.length}
                           onClick={() => updateVisibleMembers(members.map(({ userId }) => userId))}>Select all</button>
-                        <button type="button" className={textLink} disabled={saving || visibleCount === 0}
+                        <button type="button" className={textLink} disabled={savingMeeting || visibleCount === 0}
                           onClick={() => updateVisibleMembers([])}>Clear</button>
                       </div>
                     </div>
@@ -1198,7 +1318,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                       {members.map((member) => (
                         <li key={member.userId}>
                           <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded px-1 text-sm hover:bg-slate-50">
-                            <input type="checkbox" checked={visibleMemberIds?.includes(member.userId) ?? false} disabled={saving}
+                            <input type="checkbox" checked={visibleMemberIds?.includes(member.userId) ?? false} disabled={savingMeeting}
                               className="accent-blue-600" onChange={() => toggleVisibleMember(member.userId)} />
                             <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600">
                               {member.name.trim().charAt(0).toUpperCase()}
@@ -1237,7 +1357,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                               <p>{time}</p>
                               <p className="mt-0.5 break-words text-xs text-slate-600">Proposed by {meeting.createdByName}</p>
                               {meeting.createdBy === currentUserId && (
-                                <button type="button" disabled={saving} aria-label={"Cancel meeting on " + day + ", " + time}
+                                <button type="button" disabled={savingMeeting} aria-label={"Cancel meeting on " + day + ", " + time}
                                   className="mt-1 rounded py-1 font-medium text-rose-700 enabled:hover:underline disabled:opacity-50"
                                   onClick={() => confirmCancellation(meeting)}>Cancel meeting</button>
                               )}
@@ -1286,7 +1406,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                   onClick={dismissCancellation}>
                   Keep meeting
                 </button>
-                <button type="submit" disabled={cancellation.pending}
+                <button type="submit" disabled={saving}
                   className="rounded-lg bg-rose-700 px-3 py-2 text-sm font-semibold text-white enabled:hover:bg-rose-800 disabled:opacity-50">
                   {cancellation.pending ? "Cancelling…" : "Confirm cancellation"}
                 </button>

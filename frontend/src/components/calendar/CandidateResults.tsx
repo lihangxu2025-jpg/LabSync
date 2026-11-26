@@ -1,14 +1,18 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import SignInLink from "@/components/auth/SignInLink";
 import { Card, CardContent } from "@/components/ui/card";
 import { affectsCandidates, parseCalendarChange } from "@/lib/calendar-events";
+import { isRetryableCalendarStatus, readCalendarUpdate } from "@/lib/calendar-read";
 import {
   currentCandidateView,
   keepsCandidateSubscription,
   nextCandidateView,
+  recoverCandidateInvitees,
+  type CandidateErrorResponse,
   type CandidateOutcome,
   type CandidateView,
 } from "@/lib/candidate-view";
@@ -57,7 +61,7 @@ type Selection = { mode: "all" } | { mode: "custom"; ids: string[] };
 type ViewState = CandidateView<CandidatesResponse>;
 
 class RequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly payload: CandidateErrorResponse | null) {
     super(message);
   }
 }
@@ -67,12 +71,12 @@ class RequestError extends Error {
  * 携带会话 Cookie 请求同源 API，并将 HTTP 失败转换为 RequestError。
  */
 async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(url, { cache: "no-store", credentials: "same-origin", signal });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new RequestError(response.status, typeof body?.error === "string" ? body.error : `Request failed (${response.status}).`);
+  const result = await readCalendarUpdate<T>(url, signal);
+  if (!result.ok) {
+    const body = result.payload as CandidateErrorResponse | null;
+    throw new RequestError(result.status, typeof body?.error === "string" ? body.error : `Request failed (${result.status}).`, body);
   }
-  return response.json();
+  return result.payload;
 }
 
 export default function CandidateResults({ projectId, defaultWeekStart }: {
@@ -140,11 +144,11 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
   }, [duration, selection]);
 
   useEffect(() => {
-    if (noneSelected) return;
+    if (noneSelected && roster !== null) return;
     const controller = new AbortController();
     const base = `/api/projects/${encodeURIComponent(projectId)}/calendar`;
     const query = new URLSearchParams({ weekStart, durationMinutes: String(duration) });
-    if (selection.mode === "custom") query.set("userIds", selection.ids.join(","));
+    if (selection.mode === "custom" && !noneSelected) query.set("userIds", selection.ids.join(","));
 
     // One request returns the candidates and the whole roster's reply status from the same snapshot,
     // even when only some members are invited. The cards read status only from this response.
@@ -158,13 +162,25 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
       finish({ kind: "success", results });
     }, (error: unknown) => {
       if (controller.signal.aborted) return;
-      if (error instanceof RequestError && (error.status === 401 || error.status === 403)) {
+      if (!(error instanceof RequestError)) {
+        finish({ kind: "failure", message: "Could not reach the server. Check your connection and try again." });
+        return;
+      }
+      if (error.status === 401 || error.status === 403) {
         // Names never outlive the access that revealed them.
         // 失去访问权限后不再保留之前看到的姓名。
         setRoster(null);
         finish({ kind: error.status === 401 ? "unauthorized" : "forbidden" });
-      } else if (error instanceof RequestError) finish({ kind: "failure", message: error.message });
-      else finish({ kind: "failure", message: "Could not reach the server. Check your connection and try again." });
+        return;
+      }
+      const recovery = selection.mode === "custom" && recoverCandidateInvitees(error.status, error.payload, selection.ids);
+      if (recovery) {
+        setRoster(recovery.members);
+        setView((previous) => previous?.key === key ? null : previous);
+        setSelection((current) => current === selection ? { mode: "custom", ids: recovery.ids } : current);
+        return;
+      }
+      finish({ kind: isRetryableCalendarStatus(error.status) ? "failure" : "rejected", message: error.message });
     });
     // Abort the previous request whenever a filter changes or the page unmounts.
     // 筛选条件变化或页面卸载时，取消上一次请求。
@@ -211,7 +227,15 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
   }
 
   return (
-    <div className="mt-8 space-y-6">
+    <div className="space-y-6">
+      <header>
+        <Link href={`/projects/${encodeURIComponent(projectId)}/calendar/availability?weekStart=${weekStart}`}
+          className="text-sm text-slate-600 hover:underline">← Back to calendar</Link>
+        <h1 className="mt-4 text-2xl font-semibold tracking-tight">Meeting results</h1>
+        <p className="mt-2 text-slate-600">
+          Suggested times for one week, based on the availability members have submitted.
+        </p>
+      </header>
       <Card className="border-slate-200">
         <CardContent className="space-y-6">
           <section aria-labelledby="week-heading">
@@ -308,6 +332,14 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
 
       <section aria-labelledby="results-heading" aria-live="polite">
         <h2 id="results-heading" className="text-xl font-semibold">Suggested times</h2>
+        {!noneSelected && current?.status === "ready" && current.refreshError && (
+          <p className="mt-2 text-sm text-amber-800">
+            Suggested times may be out of date. {" "}
+            <button type="button" className="font-medium underline" onClick={() => setLiveRevision((revision) => revision + 1)}>
+              Retry update
+            </button>
+          </p>
+        )}
         <Results noneSelected={noneSelected} current={current} onRetry={() => setAttempt((count) => count + 1)} />
       </section>
     </div>
@@ -319,11 +351,7 @@ function Results({ noneSelected, current, onRetry }: {
   current: ViewState | null;
   onRetry: () => void;
 }) {
-  if (noneSelected) {
-    return <p role="alert" className="mt-3 text-amber-800">Select at least one invitee to see suggested times.</p>;
-  }
-  if (!current) return <p className="mt-3 text-slate-600">Loading suggested times…</p>;
-  if (current.status === "unauthorized") {
+  if (current?.status === "unauthorized") {
     return (
       <div role="alert" className="mt-3 text-red-700">
         <p>You are not signed in. Sign in to see suggested times for this week.</p>
@@ -333,14 +361,14 @@ function Results({ noneSelected, current, onRetry }: {
       </div>
     );
   }
-  if (current.status === "forbidden") {
+  if (current?.status === "forbidden") {
     return (
       <p role="alert" className="mt-3 text-red-700">
         You are signed in, but your account does not have access to this project.
       </p>
     );
   }
-  if (current.status === "error") {
+  if (current?.status === "error") {
     return (
       <div role="alert" className="mt-3 text-red-700">
         <p>Could not load suggested times. {current.message}</p>
@@ -351,6 +379,11 @@ function Results({ noneSelected, current, onRetry }: {
       </div>
     );
   }
+
+  if (noneSelected) {
+    return <p role="alert" className="mt-3 text-amber-800">Select at least one invitee to see suggested times.</p>;
+  }
+  if (!current) return <p className="mt-3 text-slate-600">Loading suggested times…</p>;
 
   const { results } = current;
   if (results.candidates.length === 0) {

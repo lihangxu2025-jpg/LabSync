@@ -27,6 +27,7 @@ type TimelineProps = {
   draft: CalendarGridRange | null;
   candidate: Highlight | null;
   disabled: boolean;
+  selectionDisabled: boolean;
   meetingsByCell: ReadonlyMap<number, readonly TimelineMeeting[]>;
   otherAvailabilityByCell: ReadonlyMap<number, readonly Teammate[]>;
   /** First and one-past-last half-hour slot shown for each day. 每天显示的第一个半小时格，以及最后一格的下一格。 */
@@ -91,7 +92,7 @@ function torontoToday() {
 }
 
 export default function CalendarTimeline({
-  dates, cells, selected, selectionMode, draft, candidate, disabled, meetingsByCell, otherAvailabilityByCell,
+  dates, cells, selected, selectionMode, draft, candidate, disabled, selectionDisabled, meetingsByCell, otherAvailabilityByCell,
   visibleSlots, onBeginSelection, onContinueSelection, onActivateSlot, onEditDay, onOpenMeetings,
 }: TimelineProps) {
   const [focusedSlot, setFocusedSlot] = useState(0);
@@ -207,7 +208,7 @@ export default function CalendarTimeline({
                     tabIndex={editable && index === tabStop ? 0 : -1}
                     aria-label={label} aria-disabled={!editable || undefined}
                     aria-pressed={selectionMode === "meeting" ? inDraft : active}
-                    title={span + teammateNote + clockNote} disabled={disabled}
+                    title={span + teammateNote + clockNote} disabled={selectionDisabled}
                     onFocus={() => setFocusedSlot(index)}
                     onKeyDown={(event) => navigateSlots(event, index)}
                     onPointerDown={(event) => {

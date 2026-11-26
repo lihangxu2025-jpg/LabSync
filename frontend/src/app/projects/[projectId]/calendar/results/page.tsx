@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import CandidateResults from "@/components/calendar/CandidateResults";
 import AppHeader from "@/components/layout/AppHeader";
 import { currentTorontoMonday } from "@/lib/toronto-time";
@@ -19,20 +18,12 @@ export default async function MeetingResultsPage({ params }: { params: Promise<{
 
   return (
     <>
-    <AppHeader projectId={projectId} active="calendar" />
-    <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6 sm:py-10">
-      <Link href={`/projects/${encodeURIComponent(projectId)}/calendar/availability`}
-        className="text-sm text-slate-600 hover:underline">← Back to calendar</Link>
-      <h1 className="mt-4 text-2xl font-semibold tracking-tight">Meeting results</h1>
-      <p className="mt-2 text-slate-600">
-        Suggested times for one week, based on the availability members have submitted.
-      </p>
-      {/* Remount on project change so names and reply status from another project are never shown.
-          切换项目时重新挂载，避免显示另一个项目的姓名和回复状态。 */}
-      {/* The default week is computed per request on the server so the server and browser renders agree.
-          默认周次在服务端按请求计算，使服务端与浏览器的渲染结果一致。 */}
-      <CandidateResults key={projectId} projectId={projectId} defaultWeekStart={currentTorontoMonday()} />
-    </main>
+      <AppHeader projectId={projectId} active="calendar" />
+      <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6 sm:py-10">
+        {/* Remount on project change and compute the default week once per request.
+            切换项目时重新挂载，默认周次在服务端按请求计算。 */}
+        <CandidateResults key={projectId} projectId={projectId} defaultWeekStart={currentTorontoMonday()} />
+      </main>
     </>
   );
 }

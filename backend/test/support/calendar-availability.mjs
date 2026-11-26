@@ -381,7 +381,7 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       destroy() { this.destroyed = true; this.emit("close"); },
     });
     const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
-    subscribeToCalendar({ headers: {} }, response);
+    subscribeToCalendar({ headers: {}, query: {} }, response);
     try {
       writable = false;
       publishMeetingChange(projectId);
@@ -404,11 +404,12 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.equal(frames.length, 4);
   });
 
-  await t.test("publishes committed availability changes with their week, and nothing for failed saves", async (live) => {
-    async function connect(projectId, user) {
+  await t.test("publishes committed availability changes to other tabs in the same project", async (live) => {
+    async function connect(projectId, user, clientId) {
       const controller = new AbortController();
       live.after(() => controller.abort());
-      const response = await fetch(`${origin}/api/projects/${projectId}/events`, {
+      const suffix = clientId ? `?clientId=${clientId}` : "";
+      const response = await fetch(`${origin}/api/projects/${projectId}/events${suffix}`, {
         headers: { Cookie: user.cookie },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
       });
@@ -434,10 +435,14 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     const slot = { startsAt: "2027-04-06T14:00:00.000Z", endsAt: "2027-04-06T15:00:00.000Z" };
     const availabilityChanged = `event: calendar.changed\ndata: {"change":"availability","weekStart":"${week}"}`;
     const silence = Symbol("no event");
-    const readGroupA = await connect(groupA, b);
+    const clientId = "a".repeat(32);
+    const readGroupA = await connect(groupA, b, clientId);
     const readGroupB = await connect(groupB, a);
+    const readSubmittingTab = await connect(groupA, a, clientId);
+    const readOtherTab = await connect(groupA, a, "b".repeat(32));
     const nextGroupA = readGroupA();
     const nextGroupB = readGroupB();
+    const nextSubmittingTab = readSubmittingTab();
 
     // Rejected saves publish nothing: bad input, a nonmember, an untrusted origin, and a rolled-back transaction.
     // 被拒绝的保存不发通知：输入无效、非成员、来源不受信任，以及事务回滚。
@@ -455,18 +460,40 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     }
     assert.equal(await Promise.race([nextGroupA, delay(150, silence)]), silence);
 
-    // A committed save reaches the same project's subscribers with its week, and no other project.
-    // 成功提交的保存带着周次通知同一项目的订阅者，不通知其他项目。
-    await save(groupA, a, [slot], week);
+    // A committed save notifies the same project's peers, including the same user's other tab.
+    // 成功保存后通知同一项目的其他窗口，包括提交者的另一个窗口。
+    await request(groupA, "/availability", a, 200, {
+      method: "PUT",
+      headers: { "content-type": "application/json", Origin: origin, "X-Calendar-Client-Id": clientId },
+      body: JSON.stringify({ weekStart: week, intervals: [slot] }),
+    });
     assert.equal(await nextGroupA, availabilityChanged);
+    assert.equal(await readOtherTab(), availabilityChanged);
     assert.deepEqual((await read(groupA, b, week)).availability, [{ userId: a.userId, ...slot }]);
-    assert.equal(await Promise.race([nextGroupB, delay(150, silence)]), silence);
+    await Promise.all([nextGroupB, nextSubmittingTab].map(async (frame) => {
+      assert.equal(await Promise.race([frame, delay(150, silence)]), silence);
+    }));
 
-    // Clearing a week is also a committed change.
-    // 清空某周也是一次已提交的变更。
+    // A client without an ID still notifies every tab when it clears the week.
+    // 没有窗口 ID 的客户端清空某周时，仍通知该项目的所有窗口。
     await save(groupA, a, [], week);
     assert.equal(await readGroupA(), availabilityChanged);
+    assert.equal(await readOtherTab(), availabilityChanged);
+    assert.equal(await nextSubmittingTab, availabilityChanged);
     assert.deepEqual((await read(groupA, b, week)).availability, []);
+
+    // The originating tab receives its save ID so it can recover after a lost HTTP response.
+    // 提交窗口收到保存 ID，以便在 HTTP 响应丢失后补读。
+    const saveId = "c".repeat(32);
+    await request(groupA, "/availability", a, 200, {
+      method: "PUT",
+      headers: { "content-type": "application/json", Origin: origin, "X-Calendar-Client-Id": clientId, "X-Calendar-Save-Id": saveId },
+      body: JSON.stringify({ weekStart: week, intervals: [slot] }),
+    });
+    assert.equal(await readSubmittingTab(), `event: calendar.changed\ndata: {"change":"availability","weekStart":"${week}","saveId":"${saveId}"}`);
+    assert.equal(await readGroupA(), availabilityChanged);
+    assert.equal(await readOtherTab(), availabilityChanged);
+    assert.deepEqual((await read(groupA, b, week)).availability, [{ userId: a.userId, ...slot }]);
   });
 
   await t.test("an SSE subscriber coalesces availability and meeting updates by frame while paused", async () => {
@@ -485,15 +512,16 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     });
     const meeting = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
     const week = (weekStart) => `event: calendar.changed\ndata: {"change":"availability","weekStart":"${weekStart}"}\n\n`;
-    subscribeToCalendar({ headers: {} }, response);
+    const clientId = "a".repeat(32);
+    subscribeToCalendar({ headers: {}, query: { clientId } }, response);
     try {
       writable = false;
       publishAvailabilityChange(projectId, "2027-04-05");
-      publishAvailabilityChange(projectId, "2027-04-05");
+      publishAvailabilityChange(projectId, "2027-04-05", { userId: a.userId, clientId, saveId: "b".repeat(32) });
       publishMeetingChange(projectId);
       publishAvailabilityChange(projectId, "2027-04-12");
       publishMeetingChange(projectId);
-      publishAvailabilityChange(projectId, "2027-04-05");
+      publishAvailabilityChange(projectId, "2027-04-05", { userId: a.userId, clientId, saveId: "c".repeat(32) });
       assert.deepEqual(frames, [": connected\n\n", week("2027-04-05")]);
 
       // Still paused after the first flushed frame: the rest wait for the next drain.
@@ -639,6 +667,26 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     await candidates(groupA, a, "durationMinutes=45", 400);
     await candidates(groupB, a, `durationMinutes=60&userIds=${b.userId}`, 400);
     await request(groupA, "/candidates?weekStart=2026-12-22&durationMinutes=60", a, 400);
+  });
+
+  await t.test("returns the current roster when a selected invitee leaves the project", async () => {
+    const withdrawn = await register("Withdrawn");
+    const week = "2027-04-19";
+    const query = `/candidates?weekStart=${week}&durationMinutes=60&userIds=${a.userId},${withdrawn.userId}`;
+    await db.query('INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)', [groupA, withdrawn.userId]);
+    try {
+      const before = await request(groupA, query, a, 200);
+      assert.deepEqual(before.inviteeIds, [a.userId, withdrawn.userId].sort());
+    } finally {
+      await db.query('DELETE FROM "ProjectMember" WHERE "projectId" = $1 AND "userId" = $2', [groupA, withdrawn.userId]);
+    }
+
+    const rejected = await request(groupA, query, a, 400);
+    assert.equal(rejected.code, "INVALID_INVITEES");
+    assert.deepEqual(rejected.members, (await read(groupA, a, week)).members);
+    assert.ok(rejected.members.every(({ userId }) => userId !== withdrawn.userId));
+    const repaired = await request(groupA, `/candidates?weekStart=${week}&durationMinutes=60&userIds=${a.userId}`, a, 200);
+    assert.deepEqual(repaired.inviteeIds, [a.userId]);
   });
 
   await t.test("explains stale candidates with the reply status of their own snapshot (Issue #8)", async () => {

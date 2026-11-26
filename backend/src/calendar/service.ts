@@ -3,7 +3,7 @@ import { prisma } from "../db.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { rankMeetingCandidates, type CandidateQuery } from "./candidates.js";
 import { computeOverlapSegments } from "./overlap.js";
-import { CalendarInputError, calendarTimeZone, type CalendarWeek, type TimeInterval } from "./time.js";
+import { calendarTimeZone, type CalendarWeek, type TimeInterval } from "./time.js";
 
 const meetingSlotSelect = {
   id: true,
@@ -186,7 +186,7 @@ export async function readMeetingCandidates(projectId: string, userId: string, w
   const rosterIds = snapshot.members.map((member) => member.userId);
   const invitees = inviteeIds ?? rosterIds;
   if (invitees.some((id) => !rosterIds.includes(id))) {
-    throw new CalendarInputError("Every userId must belong to this project.");
+    return { invalidInvitees: true, members: snapshot.members } as const;
   }
 
   // Build the overlap segments once; every half-hour start reuses them.

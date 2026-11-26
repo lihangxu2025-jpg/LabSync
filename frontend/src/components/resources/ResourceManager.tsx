@@ -29,8 +29,11 @@ type ResourceManagerProps = {
 export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
+  const [listRefresh, setListRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const loadedResourcePath = useRef<string | null>(null);
   // 401 and 403 get their own messages; other failures keep the generic one.
   // 401 和 403 使用各自的提示，其他失败沿用通用提示。
   const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
@@ -62,6 +65,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
    * 操作级 403（例如删除其他成员的文件）不会进入此函数。
    */
   function showAccessIssue(issue: AccessIssue) {
+    loadedResourcePath.current = null;
     setExperiments([]);
     setResources([]);
     setUploadMessage("");
@@ -72,56 +76,57 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
   useEffect(() => {
     const controller = new AbortController();
+    const base = `/api/projects/${encodeURIComponent(projectId)}`;
+    const resourcePath = `${base}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`;
+    const refreshing = loadedResourcePath.current === resourcePath;
+    const options = { signal: controller.signal, cache: "no-store" } as const;
 
     async function loadData() {
-      setLoading(true);
+      if (!refreshing) setLoading(true);
       setError("");
+      setRefreshFailed(false);
       setAccessIssue(null);
 
       try {
-        const base = `/api/projects/${encodeURIComponent(projectId)}`;
-
         const [experimentsResponse, resourcesResponse] = await Promise.all([
-          fetch(`${base}/experiments`, {
-            signal: controller.signal,
-            cache: "no-store",
-          }),
-          fetch(
-            `${base}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`,
-            {
-              signal: controller.signal,
-              cache: "no-store",
-            },
-          ),
+          refreshing ? null : fetch(`${base}/experiments`, options),
+          fetch(resourcePath, options),
         ]);
 
-        const statuses = [experimentsResponse.status, resourcesResponse.status];
+        const statuses = [experimentsResponse?.status, resourcesResponse.status];
         if (statuses.includes(401) || statuses.includes(403)) {
           if (!controller.signal.aborted) {
             // Drop data from an earlier session so it is not shown without access.
             // 清除之前会话加载的数据，失去权限后不再显示。
+            loadedResourcePath.current = null;
             setExperiments([]);
             setResources([]);
             setAccessIssue(statuses.includes(401) ? "unauthorized" : "forbidden");
           }
           return;
         }
-        if (!experimentsResponse.ok || !resourcesResponse.ok) {
+        if ((experimentsResponse && !experimentsResponse.ok) || !resourcesResponse.ok) {
           throw new Error("Failed to load project data.");
         }
 
-        const experimentsData = await experimentsResponse.json();
-        const resourcesData = await resourcesResponse.json();
+        const experimentsData = await experimentsResponse?.json() as { experiments: Experiment[] } | undefined;
+        const resourcesData = await resourcesResponse.json() as { resources: Resource[] };
 
         if (!controller.signal.aborted) {
-          setExperiments(experimentsData.experiments);
+          loadedResourcePath.current = resourcePath;
+          if (experimentsData) setExperiments(experimentsData.experiments);
           setResources(resourcesData.resources);
           setHasLoaded(true);
         }
       } catch {
         if (!controller.signal.aborted) {
-          setResources([]);
-          setError("Could not load project resources. Please check your access.");
+          if (refreshing) {
+            setRefreshFailed(true);
+          } else {
+            loadedResourcePath.current = null;
+            setResources([]);
+            setError("Could not load project resources. Please check your access.");
+          }
         }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
@@ -130,7 +135,13 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
     void loadData();
     return () => controller.abort();
-  }, [projectId, selectedExperiment]);
+  }, [projectId, selectedExperiment, listRefresh]);
+
+  function selectExperiment(experimentId: string) {
+    if (experimentId === selectedExperiment) return;
+    setLoading(true);
+    setSelectedExperiment(experimentId);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -262,28 +273,8 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       setUploadTitle("");
       if (fileInputRef.current) fileInputRef.current.value = "";
 
-      const listUrl = `${base}${selectedExperiment
-        ? `?experimentId=${encodeURIComponent(selectedExperiment)}`
-        : ""}`;
-
-      try {
-        const listResponse = await fetch(listUrl, { cache: "no-store" });
-        await throwIfProjectAccessLost(projectId, listResponse);
-        if (!listResponse.ok) {
-          throw new Error("Resource list refresh failed.");
-        }
-
-        const data: { resources: Resource[] } = await listResponse.json();
-        setResources(data.resources);
-      } catch (error) {
-        if (error instanceof ProjectAccessError) {
-          showAccessIssue(error.issue);
-          return;
-        }
-        setUploadMessage(
-          "File uploaded successfully. Refresh the page to update the resource list.",
-        );
-      }
+      // Reload through the active filter's effect so changing filters cancels this read too.
+      setListRefresh((current) => current + 1);
     } catch (error) {
       if (error instanceof ProjectAccessError) {
         showAccessIssue(error.issue);
@@ -346,6 +337,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       setResources((current) =>
         current.filter((resource) => resource.id !== resourceId),
       );
+      setListRefresh((current) => current + 1);
     } catch (error) {
       if (error instanceof ProjectAccessError) {
         showAccessIssue(error.issue);
@@ -433,12 +425,20 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       {uploadMessage && (
         <p role="status" className="mb-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{uploadMessage}</p>
       )}
+      {refreshFailed && (
+        <p role="status" className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          Could not update the file list. {" "}
+          <button type="button" className="font-medium underline" onClick={() => setListRefresh((current) => current + 1)}>
+            Retry update
+          </button>
+        </p>
+      )}
 
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 min-[900px]:grid-cols-[240px_minmax(0,1fr)]">
         <nav aria-label="Filter by experiment"
           className="flex gap-1.5 overflow-x-auto pb-1 min-[900px]:flex-col min-[900px]:gap-0.5 min-[900px]:overflow-visible min-[900px]:pb-0">
           <ExperimentLink active={selectedExperiment === ""} label="All resources" badge="≡"
-            badgeClass="bg-slate-100 text-slate-600" onSelect={() => setSelectedExperiment("")} />
+            badgeClass="bg-slate-100 text-slate-600" onSelect={() => selectExperiment("")} />
           <div className="mt-4 mb-1 hidden items-center justify-between px-2.5 min-[900px]:flex">
             <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Experiments</span>
             <button type="button" onClick={openNewExperiment} aria-label="New experiment"
@@ -447,7 +447,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
           {experiments.map((experiment) => (
             <ExperimentLink key={experiment.id} active={selectedExperiment === experiment.id} label={experiment.name}
               badge={experimentInitials(experiment.name)} badgeClass={experimentColor(experiment.id)}
-              onSelect={() => setSelectedExperiment(experiment.id)} />
+              onSelect={() => selectExperiment(experiment.id)} />
           ))}
           {experiments.length === 0 && (
             <button type="button" onClick={openNewExperiment}

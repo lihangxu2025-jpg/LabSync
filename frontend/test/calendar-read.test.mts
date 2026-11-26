@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readCalendarUpdate } from "../src/lib/calendar-read.ts";
+
+const url = "/api/projects/project/calendar?weekStart=2026-11-16";
+
+test("the only live update is recovered after a temporary HTTP failure", async () => {
+  let reads = 0;
+  const signal = new AbortController().signal;
+  const response = await readCalendarUpdate(url, signal, async (input, options) => {
+    assert.equal(input, url);
+    assert.equal(options?.signal, signal);
+    assert.equal(options?.cache, "no-store");
+    reads += 1;
+    return reads === 1 ? new Response(null, { status: 500 }) : Response.json({ updated: true });
+  });
+  assert.deepEqual(response.payload, { updated: true });
+  assert.equal(reads, 2);
+});
+
+test("the only live update is recovered after a network failure", async () => {
+  let reads = 0;
+  const response = await readCalendarUpdate(url, new AbortController().signal, async () => {
+    reads += 1;
+    if (reads === 1) throw new TypeError("Connection reset");
+    return Response.json({ updated: true });
+  });
+  assert.deepEqual(response.payload, { updated: true });
+  assert.equal(reads, 2);
+});
+
+test("a live read retries when the successful response body disconnects", async () => {
+  let reads = 0;
+  const result = await readCalendarUpdate(url, new AbortController().signal, async () => {
+    if (++reads > 1) return Response.json({ updated: true });
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"updated":')); },
+      pull(controller) { controller.error(new TypeError("Connection closed mid-body")); },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+  });
+  assert.deepEqual(result, { ok: true, status: 200, payload: { updated: true } });
+  assert.equal(reads, 2);
+});
+
+test("a live read retries an incomplete JSON response", async () => {
+  let reads = 0;
+  const result = await readCalendarUpdate(url, new AbortController().signal, async () =>
+    ++reads === 1 ? new Response('{"updated":') : Response.json({ updated: true }));
+  assert.deepEqual(result.payload, { updated: true });
+  assert.equal(reads, 2);
+});
+
+test("invalid filters and access denials return immediately", async () => {
+  for (const status of [400, 401, 403]) {
+    let reads = 0;
+    const response = await readCalendarUpdate(url, new AbortController().signal, async () => {
+      reads += 1;
+      return new Response('{"error":', { status });
+    });
+    assert.equal(response.status, status);
+    assert.equal(reads, 1);
+  }
+});
+
+test("persistent failures stop after three retries and return the last response", async () => {
+  let reads = 0;
+  const response = await readCalendarUpdate(url, new AbortController().signal, async () => {
+    reads += 1;
+    return Response.json({ reads }, { status: 503 });
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(response.payload, { reads: 4 });
+  assert.equal(reads, 4);
+});
+
+test("changing filters or weeks aborts the pending retry", async () => {
+  const controller = new AbortController();
+  let reads = 0;
+  const pending = readCalendarUpdate(url, controller.signal, async () => {
+    reads += 1;
+    return new Response(null, { status: 500 });
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(reads, 1);
+});
