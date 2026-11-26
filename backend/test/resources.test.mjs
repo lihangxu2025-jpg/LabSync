@@ -1131,6 +1131,78 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       }
     });
 
+    await t.test("keeps a cleanup tombstone when S3 copy finishes after confirmation timeout", { timeout: 60_000 }, async () => {
+      const keys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
+      const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+      const endpoint = "http://127.0.0.1:19090";
+      const id = "resource-late-copy";
+      await insertResource(id, projectA, "experiment-a", "Late copy", "DATA", "PENDING", null);
+      let started;
+      const copyStarted = new Promise((resolve) => { started = resolve; });
+      const base = `${origin}/api/projects/${projectA}/resources/${id}`;
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+        const missing = nock(endpoint).head(`/labsync-test/${id}`)
+          .reply(404, "", { "x-amz-error-code": "NoSuchKey" });
+        const source = nock(endpoint).head(`/labsync-test/staging/${id}`)
+          .reply(200, "", {
+            etag: '"late-etag"', "content-length": "23", "content-type": "application/pdf",
+          });
+        const copy = nock(endpoint).put(`/labsync-test/${id}`)
+          .matchHeader("content-type", "application/pdf")
+          .query(true)
+          .delay(17_000)
+          .reply(() => {
+            started();
+            return [200, '<CopyObjectResult><ETag>"late-etag"</ETag><LastModified>2026-11-23T00:00:00.000Z</LastModified></CopyObjectResult>', { "content-type": "application/xml" }];
+          });
+
+        const confirm = fetch(`${base}/complete`, {
+          method: "POST", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(35_000),
+        });
+        await Promise.race([
+          copyStarted,
+          new Promise((_, reject) => setTimeout(() => reject(new Error("Copy did not start")), 5000)),
+        ]);
+        // Allow the Prisma 15-second transaction to time out before DELETE begins.
+        await new Promise((resolve) => setTimeout(resolve, 15_600));
+        const firstStagedDelete = nock(endpoint).delete(`/labsync-test/staging/${id}`).query(true).reply(204);
+        const firstPublishedDelete = nock(endpoint).delete(`/labsync-test/${id}`).query(true).reply(204);
+        const removed = await fetch(base, {
+          method: "DELETE", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10_000),
+        });
+        assert.equal(removed.status, 204);
+        assert.ok(firstStagedDelete.isDone() && firstPublishedDelete.isDone());
+        const confirmation = await confirm;
+        assert.equal(confirmation.status, 503);
+        assert.ok(missing.isDone() && source.isDone() && copy.isDone());
+
+        // The late copy can republish after DELETE. The row must still be
+        // present so a subsequent cleanup pass can identify this object key.
+        const row = await db.query('SELECT status, "objectKey" FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(row.rows[0].status, "DELETING");
+        const repeatedStaged = nock(endpoint).delete(`/labsync-test/staging/${id}`).query(true).reply(204);
+        const repeatedPublished = nock(endpoint).delete(`/labsync-test/${id}`).query(true).reply(204);
+        const retry = await fetch(base, {
+          method: "DELETE", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10_000),
+        });
+        assert.equal(retry.status, 204);
+        assert.ok(repeatedStaged.isDone() && repeatedPublished.isDone());
+        const retained = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(retained.rows[0].status, "DELETING");
+      } finally {
+        nock.cleanAll();
+        await db.query('DELETE FROM "Resource" WHERE id = $1', [id]);
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
     await t.test("validates experiment APIs", async (suite) => {
       const endpoint = `${origin}/api/projects/${projectA}/experiments`;
 
