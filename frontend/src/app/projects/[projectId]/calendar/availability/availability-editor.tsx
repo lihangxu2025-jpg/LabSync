@@ -235,6 +235,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [hasFullAttendance, setHasFullAttendance] = useState(false);
   const [candidateState, setCandidateState] = useState<CandidateState>("idle");
   const [candidateMessage, setCandidateMessage] = useState("");
+  const [candidateResultsHeight, setCandidateResultsHeight] = useState(0);
   const [calendarRevision, setCalendarRevision] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -251,11 +252,15 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     setPreviewRange(null);
     setMeetingSave({ state: "idle", message: "" });
     setCancellationMessage("");
+    setCandidateResultsHeight(0);
     setLoadState("loading");
   }
   const drag = useRef<CalendarDrag | null>(null);
   const panelContent = useRef<HTMLElement>(null);
+  const panelScrollPositions = useRef(new Map<string, number>());
+  const panelScrollWeek = useRef(weekStart);
   const panelHeading = useRef<HTMLHeadingElement>(null);
+  const candidateResultsSection = useRef<HTMLElement>(null);
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const meetingsButton = useRef<HTMLButtonElement>(null);
   const meetingStartInput = useRef<HTMLInputElement>(null);
@@ -303,15 +308,42 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const selectionDisabled = savingMeeting || (mode === "availability" && savingAvailability);
   const cancellationRange = cancellation && formatMeetingRange(cancellation.meeting.startsAt, cancellation.meeting.endsAt);
   const activeTab = panel?.kind ?? "finder";
+  const panelScrollKey = panel?.kind === "meetings" && panel.meetingIds
+    ? `meetings:${panel.meetingIds.join(",")}`
+    : activeTab;
   const finderOpen = activeTab === "finder";
+  const candidateQuery = useMemo(() => new URLSearchParams({
+    weekStart,
+    durationMinutes: String(duration),
+    userIds: [...(visibleMemberIds ?? [])].sort().join(","),
+    limit: "5",
+  }).toString(), [duration, visibleMemberIds, weekStart]);
+  const candidateResultsCurrent = candidateState === "ready" && candidateQueryLoaded.current === candidateQuery;
+  const candidateLoading = Boolean(visibleMemberIds?.length) && candidateState !== "error" && !candidateResultsCurrent;
   const visibleSlots = showFullDay ? FULL_DAY_SLOTS : WORKING_SLOTS;
   const previewCandidate = useMemo(() => previewRange && visibleMemberIds?.length
     ? previewAttendance(previewRange, visibleMemberIds, availability)
     : null, [previewRange, visibleMemberIds, availability]);
 
   useLayoutEffect(() => {
-    if (panelContent.current) panelContent.current.scrollTop = 0;
-  }, [activeTab, weekStart]);
+    if (panelScrollWeek.current !== weekStart) {
+      panelScrollPositions.current.clear();
+      panelScrollWeek.current = weekStart;
+    }
+    if (panelContent.current) panelContent.current.scrollTop = panelScrollPositions.current.get(panelScrollKey) ?? 0;
+  }, [loadState, panelScrollKey, weekStart]);
+
+  useLayoutEffect(() => {
+    const section = candidateResultsSection.current;
+    if (!section || !finderOpen || !candidateResultsCurrent) return;
+    // Retain the result area's height while different filters are loading.
+    // 请求不同筛选条件时保留候选结果区的高度，避免滚动位置被截断。
+    const rememberHeight = () => setCandidateResultsHeight(section.offsetHeight);
+    rememberHeight();
+    const observer = new ResizeObserver(rememberHeight);
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, [finderOpen, candidateResultsCurrent]);
 
   useEffect(() => {
     if (panel) panelHeading.current?.focus({ preventScroll: true });
@@ -387,6 +419,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     setSelected(new Set());
     ownSavedCells.current = new Set();
     candidateQueryLoaded.current = null;
+    setCandidateResultsHeight(0);
     setCandidates([]);
     setHasFullAttendance(false);
     setCandidateState("idle");
@@ -543,18 +576,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     }
 
     const controller = new AbortController();
-    const query = new URLSearchParams({
-      weekStart,
-      durationMinutes: String(duration),
-      userIds: [...visibleMemberIds].sort().join(","),
-      limit: "5",
-    });
-    const queryKey = query.toString();
     // A live refresh of the same week, length, and members keeps the current list until the new one arrives.
     // A changed filter shows the loading state, and aborting the previous request keeps its result off screen.
     // 同一周、时长和成员的实时刷新在新结果到达前保留当前列表。
     // 筛选变化时显示加载状态；上一次请求会被取消，其结果不会显示。
-    const hasResults = candidateQueryLoaded.current === queryKey;
+    const hasResults = candidateQueryLoaded.current === candidateQuery;
     if (!hasResults) {
       candidateQueryLoaded.current = null;
       setCandidateState("loading");
@@ -567,7 +593,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setCandidateState("error");
       setCandidateMessage(message);
     };
-    readCalendarUpdate<CandidatesResponse>(`${calendarPath}/candidates?${query}`, controller.signal).then((result) => {
+    readCalendarUpdate<CandidatesResponse>(`${calendarPath}/candidates?${candidateQuery}`, controller.signal).then((result) => {
       if (controller.signal.aborted) return null;
       // This read has no origin check, so 403 always means the membership is gone.
       // 该读取接口不做来源校验，因此 403 只表示成员资格已失效。
@@ -590,7 +616,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       return null;
     }).then((payload) => {
       if (!payload || controller.signal.aborted) return;
-      candidateQueryLoaded.current = queryKey;
+      candidateQueryLoaded.current = candidateQuery;
       setCandidates(payload.candidates);
       setHasFullAttendance(payload.hasFullAttendance);
       setCandidateState("ready");
@@ -606,7 +632,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       else showCandidateError(message);
     });
     return () => controller.abort();
-  }, [calendarPath, calendarRevision, duration, finderOpen, loadState, showAccessIssue, visibleMemberIds, weekStart]);
+  }, [calendarPath, calendarRevision, candidateQuery, finderOpen, loadState, showAccessIssue, visibleMemberIds]);
 
   useEffect(() => {
     const stopDragging = () => { drag.current = null; };
@@ -1221,7 +1247,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
               </div>
 
               <section ref={panelContent} id="calendar-panel" aria-labelledby="calendar-panel-title" tabIndex={0}
-                className="min-h-0 max-h-[65dvh] overflow-y-auto overscroll-y-contain rounded-b-xl p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 min-[1180px]:[@media(min-height:32rem)]:max-h-none min-[1180px]:[@media(min-height:32rem)]:flex-1">
+                onScroll={(event) => panelScrollPositions.current.set(panelScrollKey, event.currentTarget.scrollTop)}
+                className="min-h-0 max-h-[65dvh] overflow-y-auto overscroll-y-contain rounded-b-xl p-4 [scrollbar-gutter:stable] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 min-[1180px]:[@media(min-height:32rem)]:max-h-none min-[1180px]:[@media(min-height:32rem)]:flex-1">
                 <div className={panel?.kind === "day" ? "mb-3 flex items-center justify-between gap-3" : "sr-only"}>
                   <h3 ref={panelHeading} id="calendar-panel-title" tabIndex={-1} className="text-sm font-semibold focus:outline-none">
                     {panelTitle}
@@ -1241,8 +1268,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           <button key={minutes} type="button" aria-pressed={duration === minutes}
                             className={`${chip} ${duration === minutes ? chipOn : chipOff}`}
                             onClick={() => {
-                              setDuration(minutes);
                               setPreviewRange(null);
+                              if (minutes === duration) return;
+                              setDuration(minutes);
+                              setCandidateState("idle");
                             }}>{minutes} min</button>
                         ))}
                       </div>
@@ -1254,15 +1283,16 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                         {visibleCount === members.length ? `Everyone · ${members.length}` : `${visibleCount} of ${members.length} people`}
                       </button>
                     </div>
-                    <section aria-labelledby="suggested-times-title" aria-live="polite">
+                    <section ref={candidateResultsSection} aria-labelledby="suggested-times-title" aria-live="polite"
+                      className="flow-root" style={candidateLoading && candidateResultsHeight ? { minHeight: candidateResultsHeight } : undefined}>
                       <div className="flex items-baseline justify-between gap-2">
                         <h4 id="suggested-times-title" className="text-xs font-medium text-slate-600">Suggested times</h4>
                         <Link href={detailsHref} className="text-xs font-medium text-blue-700 hover:underline">Candidate details</Link>
                       </div>
                       {visibleCount === 0 && <p className="mt-2 text-sm text-amber-800">Select at least one person in Members to see suggested times.</p>}
-                      {candidateState === "loading" && <p className="mt-2 text-sm text-slate-600">Finding times…</p>}
+                      {candidateLoading && <p className="sticky top-0 mt-2 bg-white text-sm text-slate-600">Finding times…</p>}
                       {candidateState === "error" && <p className="mt-2 text-sm text-red-700" role="alert">{candidateMessage}</p>}
-                      {candidateState === "ready" && candidateMessage && (
+                      {candidateResultsCurrent && candidateMessage && (
                         <p className="mt-2 text-sm text-amber-800">
                           Suggested times may be out of date. {" "}
                           <button type="button" className="font-medium underline" onClick={() => setCalendarRevision((revision) => revision + 1)}>
@@ -1270,10 +1300,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           </button>
                         </p>
                       )}
-                      {candidateState === "ready" && candidates.length === 0 && (
+                      {candidateResultsCurrent && candidates.length === 0 && (
                         <p className="mt-2 text-sm text-slate-600">No matching times found.</p>
                       )}
-                      {candidateState === "ready" && candidates.length > 0 && (
+                      {candidateResultsCurrent && candidates.length > 0 && (
                         <>
                           {!hasFullAttendance && <p className="mt-2 text-sm text-amber-800">No time works for everyone this week.</p>}
                           <ol className="mt-2 space-y-2">
