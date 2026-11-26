@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useSelectedLayoutSegment } from "next/navigation";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import SignInLink from "@/components/auth/SignInLink";
 import { cn } from "@/lib/utils";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
@@ -22,18 +23,30 @@ type Resource = {
   createdAt?: string;
 };
 
-type ResourceManagerProps = {
-  projectId: string;
-};
+const uploadNoticeDelayMs = 250;
 
-export default function ResourceManager({ projectId }: ResourceManagerProps) {
+export default function ResourceManager({ projectId }: { projectId: string }) {
+  const visible = useSelectedLayoutSegment() === "resources";
+
+  return (
+    <main hidden={!visible} className="mx-auto max-w-[1600px] px-3 py-5 sm:px-7 sm:py-6">
+      <ResourceView projectId={projectId} visible={visible} />
+    </main>
+  );
+}
+
+function ResourceView({ projectId, visible }: { projectId: string; visible: boolean }) {
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
   const [listRefresh, setListRefresh] = useState(0);
+  const [visit, setVisit] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshFailed, setRefreshFailed] = useState(false);
   const loadedResourcePath = useRef<string | null>(null);
+  const loadedExperimentsVisit = useRef(-1);
+  const initialReadFinished = useRef(false);
+  const wasVisible = useRef(visible);
   // 401 and 403 get their own messages; other failures keep the generic one.
   // 401 和 403 使用各自的提示，其他失败沿用通用提示。
   const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
@@ -47,6 +60,8 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [uploadType, setUploadType] = useState("document");
   const [uploadExperiment, setUploadExperiment] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [showUploadProgress, setShowUploadProgress] = useState(false);
+  const uploadInFlight = useRef(false);
   const [uploadError, setUploadError] = useState("");
   const [uploadMessage, setUploadMessage] = useState("");
   const [createError, setCreateError] = useState("");
@@ -56,6 +71,20 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [hasLoaded, setHasLoaded] = useState(false);
   const uploadDialogRef = useRef<HTMLDialogElement>(null);
   const experimentDialogRef = useRef<HTMLDialogElement>(null);
+
+  useLayoutEffect(() => {
+    if (!visible) {
+      uploadDialogRef.current?.close();
+      experimentDialogRef.current?.close();
+    }
+  }, [visible]);
+
+  useEffect(() => {
+    // Keep the current list visible while revalidating after a tab switch.
+    // 返回资源页时在后台重新读取，同时保留当前列表。
+    if (visible && !wasVisible.current && initialReadFinished.current) setVisit((current) => current + 1);
+    wasVisible.current = visible;
+  }, [visible]);
 
   /**
    * Leave the resource view when the session (401) or project membership (confirmed 403) is gone,
@@ -79,6 +108,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
     const base = `/api/projects/${encodeURIComponent(projectId)}`;
     const resourcePath = `${base}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`;
     const refreshing = loadedResourcePath.current === resourcePath;
+    const loadExperiments = !refreshing || loadedExperimentsVisit.current !== visit;
     const options = { signal: controller.signal, cache: "no-store" } as const;
 
     async function loadData() {
@@ -89,7 +119,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
       try {
         const [experimentsResponse, resourcesResponse] = await Promise.all([
-          refreshing ? null : fetch(`${base}/experiments`, options),
+          loadExperiments ? fetch(`${base}/experiments`, options) : null,
           fetch(resourcePath, options),
         ]);
 
@@ -114,7 +144,10 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
         if (!controller.signal.aborted) {
           loadedResourcePath.current = resourcePath;
-          if (experimentsData) setExperiments(experimentsData.experiments);
+          if (experimentsData) {
+            loadedExperimentsVisit.current = visit;
+            setExperiments(experimentsData.experiments);
+          }
           setResources(resourcesData.resources);
           setHasLoaded(true);
         }
@@ -129,13 +162,16 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
           }
         }
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) {
+          initialReadFinished.current = true;
+          setLoading(false);
+        }
       }
     }
 
     void loadData();
     return () => controller.abort();
-  }, [projectId, selectedExperiment, listRefresh]);
+  }, [projectId, selectedExperiment, listRefresh, visit]);
 
   function selectExperiment(experimentId: string) {
     if (experimentId === selectedExperiment) return;
@@ -155,7 +191,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [projectId]);
+  }, [projectId, visit]);
 
   async function handleCreateExperiment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -202,13 +238,15 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
   async function handleUpload(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (uploading) return;
+    if (uploadInFlight.current) return;
 
     if (!uploadFile || !uploadTitle.trim() || !uploadType.trim()) {
       setUploadError("Select a file and enter its title and type.");
       return;
     }
 
+    uploadInFlight.current = true;
+    const noticeTimer = window.setTimeout(() => setShowUploadProgress(true), uploadNoticeDelayMs);
     setUploading(true);
     setUploadError("");
     setUploadMessage("");
@@ -285,6 +323,9 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         error instanceof Error ? error.message : "Unexpected upload error.",
       );
     } finally {
+      window.clearTimeout(noticeTimer);
+      uploadInFlight.current = false;
+      setShowUploadProgress(false);
       setUploading(false);
     }
   }
@@ -359,6 +400,10 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
     uploadDialogRef.current?.showModal();
   }
 
+  function closeUpload() {
+    if (!uploadInFlight.current) uploadDialogRef.current?.close();
+  }
+
   function openNewExperiment() {
     setCreateError("");
     experimentDialogRef.current?.showModal();
@@ -370,20 +415,18 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         <h1 className="text-2xl font-semibold tracking-tight">Resources</h1>
         <p className="mt-0.5 text-sm text-slate-600">Experiments and the files your lab shares.</p>
       </div>
-      {hasLoaded && !accessIssue && !error && (
+      {!accessIssue && !error && (
         <div className="flex w-full gap-2 sm:w-auto">
-          <button type="button" className={cn(secondaryButton, "flex-1 sm:flex-none")} onClick={openNewExperiment}>
+          <button type="button" className={cn(secondaryButton, "flex-1 sm:flex-none")} disabled={!hasLoaded} onClick={openNewExperiment}>
             <span aria-hidden="true">+</span> New experiment
           </button>
-          <button type="button" className={cn(primaryButton, "flex-1 sm:flex-none")} onClick={openUpload}>
+          <button type="button" className={cn(primaryButton, "flex-1 sm:flex-none")} disabled={!hasLoaded} onClick={openUpload}>
             <span aria-hidden="true">↑</span> Upload
           </button>
         </div>
       )}
     </header>
   );
-
-  if (loading && !hasLoaded) return <>{heading}<p className="text-slate-600">Loading resources...</p></>;
 
   if (accessIssue === "unauthorized") {
     return (
@@ -423,15 +466,6 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
     <>
       {heading}
 
-      {refreshFailed && (
-        <p role="status" className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          Could not update the file list. {" "}
-          <button type="button" className="font-medium underline" onClick={() => setListRefresh((current) => current + 1)}>
-            Retry update
-          </button>
-        </p>
-      )}
-
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 min-[900px]:grid-cols-[240px_minmax(0,1fr)]">
         <nav aria-label="Filter by experiment"
           className="flex gap-1.5 overflow-x-auto pb-1 min-[900px]:flex-col min-[900px]:gap-0.5 min-[900px]:overflow-visible min-[900px]:pb-0">
@@ -439,15 +473,15 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
             badgeClass="bg-slate-100 text-slate-600" onSelect={() => selectExperiment("")} />
           <div className="mt-4 mb-1 hidden items-center justify-between px-2.5 min-[900px]:flex">
             <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Experiments</span>
-            <button type="button" onClick={openNewExperiment} aria-label="New experiment"
-              className="grid size-6 place-items-center rounded-md text-slate-500 hover:bg-slate-200/60 hover:text-slate-800">+</button>
+            <button type="button" onClick={openNewExperiment} aria-label="New experiment" disabled={!hasLoaded}
+              className="grid size-6 place-items-center rounded-md text-slate-500 enabled:hover:bg-slate-200/60 enabled:hover:text-slate-800 disabled:opacity-50">+</button>
           </div>
           {experiments.map((experiment) => (
             <ExperimentLink key={experiment.id} active={selectedExperiment === experiment.id} label={experiment.name}
               badge={experimentInitials(experiment.name)} badgeClass={experimentColor(experiment.id)}
               onSelect={() => selectExperiment(experiment.id)} />
           ))}
-          {experiments.length === 0 && (
+          {hasLoaded && experiments.length === 0 && (
             <button type="button" onClick={openNewExperiment}
               className="hidden px-2.5 py-1.5 text-left text-sm text-slate-500 hover:text-slate-800 min-[900px]:block">
               Create your first experiment to group files.
@@ -470,7 +504,16 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
                   </>
                 )}
               </p>
-              <p role="status" className="text-right text-emerald-700">{uploadMessage}</p>
+              <p role="status" className={cn("text-right", refreshFailed ? "text-amber-900" : "text-emerald-700")}>
+                {refreshFailed ? (
+                  <>
+                    Could not update the file list. {" "}
+                    <button type="button" className="font-medium underline" onClick={() => setListRefresh((current) => current + 1)}>
+                      Retry update
+                    </button>
+                  </>
+                ) : uploadMessage}
+              </p>
             </div>
           </div>
 
@@ -599,13 +642,13 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       </dialog>
 
       <dialog ref={uploadDialogRef} aria-labelledby="upload-dialog-title"
-        onCancel={(event) => { if (uploading) event.preventDefault(); }}
+        onCancel={(event) => { if (uploadInFlight.current) event.preventDefault(); }}
         className="m-auto w-[calc(100vw-2rem)] max-w-lg rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/45">
         <form onSubmit={handleUpload} aria-busy={uploading}>
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
             <h2 id="upload-dialog-title" className="font-semibold">Upload a file</h2>
-            <button type="button" aria-label="Close" disabled={uploading} onClick={() => uploadDialogRef.current?.close()}
-              className="grid size-8 place-items-center rounded-md text-slate-500 hover:bg-slate-100 disabled:opacity-50">✕</button>
+            <button type="button" aria-label="Close" aria-disabled={uploading || undefined} onClick={closeUpload}
+              className="grid size-8 place-items-center rounded-md text-slate-500 hover:bg-slate-100">✕</button>
           </div>
           <div className="space-y-4 px-5 py-4">
             <label htmlFor="upload-file"
@@ -613,7 +656,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
               onDrop={(event) => {
                 event.preventDefault();
                 const file = event.dataTransfer.files[0];
-                if (!file || uploading || !fileInputRef.current) return;
+                if (!file || uploadInFlight.current || !fileInputRef.current) return;
                 fileInputRef.current.files = event.dataTransfer.files;
                 setUploadFile(file);
                 setUploadTitle(file.name);
@@ -673,9 +716,9 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
             {uploadError && <p role="alert" className="text-sm text-red-700">{uploadError}</p>}
           </div>
           <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5">
-            <button type="button" className={secondaryButton} disabled={uploading} onClick={() => uploadDialogRef.current?.close()}>Cancel</button>
-            <button type="submit" disabled={uploading || !uploadFile} className={cn(primaryButton, "min-w-28")}>
-              {uploading ? "Uploading…" : "Upload file"}
+            <button type="button" className={secondaryButton} aria-disabled={uploading || undefined} onClick={closeUpload}>Cancel</button>
+            <button type="submit" disabled={!uploadFile} aria-disabled={uploading || undefined} className={cn(primaryButton, "min-w-28")}>
+              {showUploadProgress ? "Uploading…" : "Upload file"}
             </button>
           </div>
         </form>
