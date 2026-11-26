@@ -10,15 +10,24 @@ import {
   selectTorontoMeetingRange, shiftWeek, type CalendarGridRange, type TorontoGridCell, type TorontoMeetingTime,
 } from "@/lib/toronto-time";
 import SignInLink from "@/components/auth/SignInLink";
+import AppHeader from "@/components/layout/AppHeader";
 import { affectsCalendarWeek, parseCalendarChange } from "@/lib/calendar-events";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 import CalendarTimeline from "./calendar-timeline";
 
 const DURATIONS = [30, 60, 90] as const;
 const cellMilliseconds = CELL_MINUTES * 60_000;
-const secondaryButton = "min-h-9 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
-const primaryButton = "min-h-9 rounded-md bg-blue-700 px-3.5 py-1.5 text-sm font-semibold text-white enabled:hover:bg-blue-800 disabled:opacity-50";
-const field = "min-h-9 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal";
+// Half-hour slots shown by default (8:00–22:00) and in the full-day view.
+// 默认显示的半小时格范围（8:00–22:00）以及全天视图的范围。
+const WORKING_SLOTS = { start: 16, end: 44 };
+const FULL_DAY_SLOTS = { start: 0, end: CELLS_PER_DAY };
+const secondaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
+const primaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-sm font-medium text-white enabled:hover:bg-blue-700 disabled:opacity-50";
+const field = "min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal";
+const chip = "rounded-full border px-3 py-1 text-xs font-medium disabled:opacity-50";
+const chipOn = "border-blue-200 bg-blue-50 text-blue-800";
+const chipOff = "border-slate-300 bg-white text-slate-600 enabled:hover:bg-slate-50";
+const textLink = "rounded py-1 text-sm font-medium text-blue-700 enabled:hover:underline disabled:opacity-50";
 const timeSlots = Array.from({ length: CELLS_PER_DAY + 1 }, (_, index) => index);
 
 type Duration = (typeof DURATIONS)[number];
@@ -128,7 +137,7 @@ function DayAvailabilityForm({ cells, disabled, onApply }: {
   const [end, setEnd] = useState(20);
   const unavailable = cells.slice(start, end).some(({ editable }) => !editable);
   return (
-    <div className="space-y-3 px-4 pb-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap gap-3">
         <label className="grid gap-1 text-sm font-medium">Start
           <select className={field} value={start} disabled={disabled} onChange={(event) => {
@@ -177,6 +186,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [defaultWeekStart] = useState(currentTorontoMonday);
   const weekStart = urlWeekStart ?? defaultWeekStart;
   const [mode, setMode] = useState<CalendarMode>("availability");
+  const [showFullDay, setShowFullDay] = useState(false);
+  // The side panel shows Find time whenever no other view is open.
+  // 侧边面板在没有打开其他视图时显示 Find time。
   const [panel, setPanel] = useState<CalendarPanel | null>(null);
   const [previewCandidate, setPreviewCandidate] = useState<Candidate | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -247,8 +259,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const validMeetingRange = draftStart < draftEnd && !meetingDraft.selectionError;
   const saving = saveState === "saving" || meetingSave.state === "saving" || cancellation?.pending === true;
   const cancellationRange = cancellation && formatMeetingRange(cancellation.meeting.startsAt, cancellation.meeting.endsAt);
-  const finderOpen = panel?.kind === "finder";
-  const membersOpen = panel?.kind === "members";
+  const finderOpen = panel === null || panel.kind === "finder";
+  const visibleSlots = showFullDay ? FULL_DAY_SLOTS : WORKING_SLOTS;
 
   useEffect(() => {
     if (panel) panelHeading.current?.focus({ preventScroll: true });
@@ -568,6 +580,22 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     return result;
   }, [cells, meetingSlots]);
 
+  // Whether anything on the grid falls outside 8:00–22:00, so the working-hours view can say so.
+  // 网格中是否有内容落在 8:00–22:00 之外，用于在工作时段视图中提示。
+  const hasItemsOutsideWorkingHours = useMemo(() => {
+    const draftRange = mode === "meeting" && draftStart < draftEnd ? { start: draftStart, end: draftEnd } : null;
+    const previewRange = previewCandidate
+      ? { start: Date.parse(previewCandidate.startsAt), end: Date.parse(previewCandidate.endsAt) }
+      : null;
+    return cells.some(({ ranges }, index) => {
+      const slot = index % CELLS_PER_DAY;
+      if (slot >= WORKING_SLOTS.start && slot < WORKING_SLOTS.end) return false;
+      return ranges.some((range) => selected.has(range.start)
+        || [draftRange, previewRange].some((item) => item !== null && item.start < range.end && item.end > range.start))
+        || otherAvailabilityByCell.has(index) || meetingsByCell.has(index);
+    });
+  }, [cells, draftEnd, draftStart, meetingsByCell, mode, otherAvailabilityByCell, previewCandidate, selected]);
+
   function changeWeek(nextWeek: string) {
     if (nextWeek === weekStart) return;
     drag.current = null;
@@ -822,366 +850,451 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const shownMeetings = panel?.kind === "meetings" && panel.meetingIds
     ? meetingSlots.filter(({ id }) => panel.meetingIds?.includes(id))
     : meetingSlots;
+  const activeTab = panel === null ? "finder" : panel.kind;
+  const hasUnsavedEdits = !sameCells(selected, ownSavedCells.current);
+  const panelTitle = activeTab === "finder" ? "Find time"
+    : activeTab === "members" ? "Members"
+    : activeTab === "meetings" ? "Proposed meetings"
+    : panel?.kind === "day" ? "Edit availability · " + dates[panel.day] : "";
+
+  /**
+   * Show a suggested time on the grid, switching to the full day when it falls outside 8:00–22:00.
+   * 在网格上预览推荐时段；时段在 8:00–22:00 之外时切换到全天视图。
+   */
+  function previewTime(candidate: Candidate) {
+    const start = Date.parse(candidate.startsAt);
+    const end = Date.parse(candidate.endsAt);
+    const outside = cells.some(({ ranges }, index) => {
+      const slot = index % CELLS_PER_DAY;
+      return (slot < WORKING_SLOTS.start || slot >= WORKING_SLOTS.end)
+        && ranges.some((range) => start < range.end && end > range.start);
+    });
+    if (outside) setShowFullDay(true);
+    setMode("availability");
+    setPreviewCandidate(candidate);
+    if (panel) closePanel();
+  }
 
   return (
-    <main className="mx-auto max-w-[1600px] px-3 py-4 sm:px-6 sm:py-5"
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && panel && !cancellationDialog.current?.open) {
-          event.preventDefault();
-          closePanel();
-        }
-      }}>
-      <Link href="/" className="text-sm text-slate-600 hover:underline">Back to home</Link>
-      <header className="mb-3 mt-2 flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Weekly calendar</h1>
-        <p className="text-xs text-slate-600 sm:text-sm">
-          {TIME_ZONE}
-          {loadState === "ready" && <span> · {submittedCount} of {members.length} members submitted</span>}
-        </p>
-      </header>
-
-      <section aria-label="Calendar workspace" className="rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-4">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <div role="group" aria-label="Week navigation" className="flex items-center gap-1">
-              <button type="button" aria-label="Previous week" className={secondaryButton} disabled={saving}
-                onClick={() => changeWeek(shiftWeek(weekStart, -1))}>←</button>
-              <button type="button" className={secondaryButton} disabled={saving}
-                onClick={() => changeWeek(currentTorontoMonday())}>This week</button>
-              <button type="button" aria-label="Next week" className={secondaryButton} disabled={saving}
-                onClick={() => changeWeek(shiftWeek(weekStart, 1))}>→</button>
-            </div>
-            <h2 aria-live="polite" className="text-sm font-semibold sm:text-base">
-              {formatWeekRange(weekStart)}
-            </h2>
+    <>
+      <AppHeader projectId={projectId} active="calendar" />
+      <main className="mx-auto max-w-[1600px] px-3 py-5 sm:px-7 sm:py-6"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && panel && !cancellationDialog.current?.open) {
+            event.preventDefault();
+            closePanel();
+          }
+        }}>
+        <header className="mb-4 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Weekly calendar</h1>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Mark when you&apos;re free. Teammates&apos; availability shows as a heatmap underneath.
+            </p>
           </div>
-
           {loadState === "ready" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" className={secondaryButton} disabled={saving} aria-expanded={membersOpen}
-                aria-controls={membersOpen ? "calendar-panel" : undefined}
-                onClick={(event) => {
-                  if (membersOpen) closePanel();
-                  else openPanel({ kind: "members" }, event.currentTarget);
-                }}>
-                Members <span className="ml-1 tabular-nums text-slate-500">{visibleCount}/{members.length}</span>
-              </button>
-              <button type="button" className={secondaryButton} disabled={saving} aria-expanded={finderOpen}
-                aria-controls={finderOpen ? "calendar-panel" : undefined}
-                onClick={(event) => {
-                  if (finderOpen) closePanel();
-                  else openPanel({ kind: "finder" }, event.currentTarget);
-                }}>Find time</button>
-              <button type="button" ref={meetingsButton} className={secondaryButton} disabled={saving}
-                aria-expanded={panel?.kind === "meetings"}
-                aria-controls={panel?.kind === "meetings" ? "calendar-panel" : undefined}
-                onClick={(event) => {
-                  if (panel?.kind === "meetings" && !panel.meetingIds) closePanel();
-                  else openPanel({ kind: "meetings" }, event.currentTarget);
-                }}>Meetings <span className="ml-1 tabular-nums text-slate-500">{meetingSlots.length}</span></button>
-              <button type="button" className={mode === "meeting" ? secondaryButton : primaryButton} disabled={saving}
-                aria-controls={mode === "meeting" ? "meeting-composer" : undefined}
-                onClick={() => {
-                  drag.current = null;
-                  setPanel(null);
-                  setPreviewCandidate(null);
-                  setMode(mode === "meeting" ? "availability" : "meeting");
-                }}>
-                {mode === "meeting" ? "Back to availability" : "Propose meeting"}
-              </button>
-            </div>
+            <button type="button" className={`${mode === "meeting" ? secondaryButton : primaryButton} w-full sm:w-auto`}
+              disabled={saving} aria-controls={mode === "meeting" ? "meeting-composer" : undefined}
+              onClick={() => {
+                drag.current = null;
+                setPanel(null);
+                setPreviewCandidate(null);
+                setMode(mode === "meeting" ? "availability" : "meeting");
+              }}>
+              {mode === "meeting" ? "Back to availability" : <><span aria-hidden="true">+</span> Propose meeting</>}
+            </button>
           )}
-        </div>
+        </header>
 
-        {loadState === "loading" && <p className="border-t border-slate-200 px-4 py-12 text-center text-slate-600" role="status">Loading calendar…</p>}
-        {loadState === "error" && (
-          <div className="m-3 rounded-lg bg-red-50 p-4 text-red-800" role="alert">
-            <p>{message}</p>
-            {/* After signing in, the page reloads this calendar for the same project.
-                登录后回到同一项目的周历。 */}
-            {accessIssue === "unauthorized" && <SignInLink className="mt-3" />}
-            {accessIssue === null && (
-              <button type="button" className="mt-2 text-sm font-medium underline"
-                onClick={() => void loadCalendar(undefined, weekStart)}>Try again</button>
-            )}
-          </div>
-        )}
+        <div className={loadState === "ready" ? "grid grid-cols-[minmax(0,1fr)] items-start gap-4 min-[1180px]:grid-cols-[minmax(0,1fr)_340px]" : ""}>
+          <section aria-label="Calendar workspace" className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-b border-slate-200 px-3 py-3 sm:px-4">
+              <div role="group" aria-label="Week navigation" className="flex items-center gap-1">
+                <button type="button" aria-label="Previous week" className={`${secondaryButton} w-9 px-0`} disabled={saving}
+                  onClick={() => changeWeek(shiftWeek(weekStart, -1))}>‹</button>
+                <button type="button" className={secondaryButton} disabled={saving}
+                  onClick={() => changeWeek(currentTorontoMonday())}>This week</button>
+                <button type="button" aria-label="Next week" className={`${secondaryButton} w-9 px-0`} disabled={saving}
+                  onClick={() => changeWeek(shiftWeek(weekStart, 1))}>›</button>
+              </div>
+              <h2 aria-live="polite" className="text-sm font-semibold sm:text-base">{formatWeekRange(weekStart)}</h2>
+              <p className="text-xs text-slate-500">
+                {TIME_ZONE}
+                {loadState === "ready" && <span> · {submittedCount} of {members.length} members submitted</span>}
+              </p>
 
-        {loadState === "ready" && (
-          <>
-            <div className="relative border-y border-slate-200">
-              <CalendarTimeline
-                dates={dates} cells={cells} selected={selected} selectionMode={mode} disabled={saving}
-                meetingsByCell={meetingsByCell} otherAvailabilityByCell={otherAvailabilityByCell}
-                draft={mode === "meeting" && validMeetingRange ? { start: draftStart, end: draftEnd } : null}
-                candidate={previewCandidate ? {
-                  start: Date.parse(previewCandidate.startsAt), end: Date.parse(previewCandidate.endsAt),
-                  fullAttendance: previewCandidate.fullAttendance,
-                } : null}
-                onBeginSelection={beginSelection} onContinueSelection={continueSelection} onActivateSlot={activateSlot}
-                onEditDay={(day, trigger) => {
-                  setMode("availability");
-                  openPanel({ kind: "day", day }, trigger);
-                }}
-                onOpenMeetings={(meetingIds, trigger) => openPanel({ kind: "meetings", meetingIds }, trigger)}
-              />
-
-              {panel && (
-                <section key={panel.kind} id="calendar-panel" aria-labelledby="calendar-panel-title"
-                  className="absolute inset-x-2 top-2 z-10 max-h-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-white shadow-xl sm:right-3 sm:left-auto sm:w-[25rem]">
-                  <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-2.5">
-                    <h3 ref={panelHeading} id="calendar-panel-title" tabIndex={-1} className="font-semibold focus:outline-none">
-                      {panel.kind === "finder" ? "Find time"
-                        : panel.kind === "members" ? "Members"
-                        : panel.kind === "meetings" ? "Proposed meetings"
-                        : "Edit availability · " + dates[panel.day]}
-                    </h3>
-                    <button type="button" className="rounded-md px-2.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
-                      onClick={closePanel}>Close</button>
-                  </header>
-
-                  {panel.kind === "finder" && (
-                    <div className="space-y-3 px-4 py-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="flex items-center gap-2 text-sm font-medium">Meeting length
-                          <select className={field} value={duration} onChange={(event) => {
-                            setDuration(Number(event.currentTarget.value) as Duration);
-                            setPreviewCandidate(null);
-                          }}>
-                            {DURATIONS.map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
-                          </select>
-                        </label>
-                        <Link href={detailsHref} className="text-sm font-medium text-blue-700 hover:underline">Candidate details</Link>
-                      </div>
-                      <section aria-labelledby="suggested-times-title" aria-live="polite">
-                        <h4 id="suggested-times-title" className="text-sm font-semibold">Suggested times</h4>
-                        {visibleCount === 0 && <p className="mt-1 text-sm text-amber-800">Select at least one person in Members to see suggested times.</p>}
-                        {candidateState === "loading" && <p className="mt-1 text-sm text-slate-600">Finding times…</p>}
-                        {candidateState === "error" && <p className="mt-1 text-sm text-red-700" role="alert">{candidateMessage}</p>}
-                        {candidateState === "ready" && candidates.length === 0 && (
-                          <p className="mt-1 text-sm text-slate-600">No matching times found.</p>
-                        )}
-                        {candidateState === "ready" && candidates.length > 0 && (
-                          <>
-                            {!hasFullAttendance && <p className="mt-1 text-sm text-amber-800">No time works for everyone this week.</p>}
-                            <ol className="mt-1 divide-y divide-slate-100">
-                              {candidates.map((candidate) => (
-                                <li key={candidate.startsAt} className="flex items-center justify-between gap-2 py-1.5 text-sm">
-                                  <span className="min-w-0">
-                                    {formatCandidate(candidate)}
-                                    <span className={candidate.fullAttendance ? "ml-1.5 text-xs text-emerald-700" : "ml-1.5 text-xs text-amber-800"}>
-                                      {candidate.availableUserIds.length}/{visibleCount}
-                                    </span>
-                                  </span>
-                                  <button type="button" className={secondaryButton} disabled={saving}
-                                    aria-label={"Preview " + formatCandidate(candidate)}
-                                    onClick={() => {
-                                      setMode("availability");
-                                      setPreviewCandidate(candidate);
-                                      closePanel();
-                                    }}>Preview</button>
-                                </li>
-                              ))}
-                            </ol>
-                          </>
-                        )}
-                      </section>
-                    </div>
-                  )}
-
-                  {panel.kind === "members" && (
-                    <div className="space-y-2 px-4 py-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p role="status" className="text-sm text-slate-600">{visibleCount} of {members.length} selected</p>
-                        <div className="flex gap-3 text-sm font-medium text-blue-700">
-                          <button type="button" className="rounded py-1 enabled:hover:underline disabled:opacity-50"
-                            disabled={saving || visibleCount === members.length}
-                            onClick={() => updateVisibleMembers(members.map(({ userId }) => userId))}>Select all</button>
-                          <button type="button" className="rounded py-1 enabled:hover:underline disabled:opacity-50"
-                            disabled={saving || visibleCount === 0} onClick={() => updateVisibleMembers([])}>Clear</button>
-                        </div>
-                      </div>
-                      <ul className="grid gap-1 sm:grid-cols-2">
-                        {members.map((member) => (
-                          <li key={member.userId}>
-                            <label className="flex min-h-9 cursor-pointer items-center gap-2 rounded px-1 text-sm hover:bg-slate-50">
-                              <input type="checkbox" checked={visibleMemberIds?.includes(member.userId) ?? false} disabled={saving}
-                                className="accent-blue-700" onChange={() => toggleVisibleMember(member.userId)} />
-                              <span className="min-w-0 flex-1 break-words">
-                                {member.name}{member.userId === currentUserId ? " (you)" : ""}
-                              </span>
-                              <span className={member.hasSubmitted ? "text-xs text-emerald-700" : "text-xs text-amber-800"}>
-                                {member.hasSubmitted ? "Ready" : "Pending"}
-                              </span>
-                            </label>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {panel.kind === "meetings" && (
-                    <div className="px-4 py-3">
-                      {panel.meetingIds && (
-                        <button type="button" className="mb-2 rounded py-1 text-sm font-medium text-blue-700 hover:underline"
-                          onClick={() => setPanel({ kind: "meetings" })}>All meetings</button>
-                      )}
-                      {shownMeetings.length === 0 ? (
-                        <p className="text-sm text-slate-600">
-                          {panel.meetingIds ? "These meetings are no longer listed." : "No proposed meetings this week."}
-                        </p>
-                      ) : (
-                        <ul className="divide-y divide-slate-100">
-                          {shownMeetings.map((meeting) => {
-                            const { day, time } = formatMeetingRange(meeting.startsAt, meeting.endsAt);
-                            return (
-                              <li key={meeting.id} className="py-2.5 text-sm first:pt-1 last:pb-1">
-                                <p className="font-semibold">{day}</p>
-                                <p>{time}</p>
-                                <p className="mt-0.5 break-words text-xs text-slate-600">Proposed by {meeting.createdByName}</p>
-                                {meeting.createdBy === currentUserId && (
-                                  <button type="button" disabled={saving} aria-label={"Cancel meeting on " + day + ", " + time}
-                                    className="mt-1 rounded py-1 font-medium text-rose-700 enabled:hover:underline disabled:opacity-50"
-                                    onClick={() => confirmCancellation(meeting)}>Cancel meeting</button>
-                                )}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-
-                  {panel.kind === "day" && (
-                    <div className="pt-3">
-                      <DayAvailabilityForm key={dates[panel.day]}
-                        cells={cells.slice(panel.day * CELLS_PER_DAY, (panel.day + 1) * CELLS_PER_DAY)} disabled={saving}
-                        onApply={(first, end, available) => {
-                          const offset = panel.day * CELLS_PER_DAY;
-                          setCells(offset + first, offset + end - 1, available);
-                          closePanel();
-                        }}
-                      />
-                    </div>
-                  )}
-                </section>
+              {loadState === "ready" && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-[900px]:ml-auto">
+                  <div role="group" aria-label="Visible hours" className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-sm">
+                    {([[false, "8:00 – 22:00"], [true, "Full day"]] as const).map(([fullDay, label]) => (
+                      <button key={label} type="button" aria-pressed={showFullDay === fullDay}
+                        className={`px-3 py-1.5 ${showFullDay === fullDay ? "bg-slate-100 font-medium text-slate-900" : "bg-white text-slate-600 hover:bg-slate-50"}`}
+                        onClick={() => setShowFullDay(fullDay)}>{label}</button>
+                    ))}
+                  </div>
+                  <ul aria-label="Legend" className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-slate-600">
+                    <li className="flex items-center gap-1.5">
+                      <span aria-hidden="true" className="h-2.5 w-3.5 rounded-sm border-2 border-blue-600 bg-blue-500/25" /> You
+                    </li>
+                    <li className="flex items-center gap-1.5">
+                      <span aria-hidden="true" className="flex">
+                        <span className="h-2.5 w-2 rounded-l-sm bg-violet-500/12" />
+                        <span className="h-2.5 w-2 bg-violet-500/22" />
+                        <span className="h-2.5 w-2 rounded-r-sm bg-violet-500/34" />
+                      </span>
+                      Teammates available
+                    </li>
+                    <li className="flex items-center gap-1.5"><span aria-hidden="true" className="h-1 w-3.5 rounded-full bg-rose-600" /> Proposed meeting</li>
+                    {mode === "meeting" && (
+                      <li className="flex items-center gap-1.5">
+                        <span aria-hidden="true" className="h-2.5 w-3.5 rounded-sm border-2 border-indigo-600 bg-indigo-200/25" /> Meeting draft
+                      </li>
+                    )}
+                  </ul>
+                </div>
               )}
             </div>
 
-            {mode === "availability" ? (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-4">
-                <div className="text-sm">
-                  {previewCandidate ? (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <p role="status" className="font-medium">
-                        {formatCandidate(previewCandidate)}
-                        <span className="ml-1.5 text-slate-600">
-                          {previewCandidate.availableUserIds.length}/{previewCandidate.availableUserIds.length + previewCandidate.unavailableUserIds.length} can attend
-                        </span>
-                      </p>
-                      <button type="button" className="rounded py-1 font-semibold text-blue-700 hover:underline"
-                        onClick={() => useCandidate(previewCandidate)}>Use this time</button>
-                      <button type="button" className="rounded py-1 text-slate-600 hover:underline"
-                        onClick={() => setPreviewCandidate(null)}>Clear preview</button>
-                    </div>
-                  ) : (
-                    <p className="font-medium text-slate-700">{selected.size} half-hour blocks selected</p>
-                  )}
-                  {message && (
-                    <p className={saveState === "error" ? "mt-0.5 text-red-700" : "mt-0.5 text-emerald-700"}
-                      role={saveState === "error" ? "alert" : "status"}>{message}</p>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className={secondaryButton} disabled={saving || selected.size === 0}
-                    onClick={() => { setSelected(new Set()); setSaveState("idle"); setMessage(""); }}>Clear all</button>
-                  <button type="button" className={primaryButton} disabled={saving}
-                    onClick={() => void saveAvailability()}>
-                    {saveState === "saving" ? "Saving…" : "Save availability"}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form id="meeting-composer" aria-label="Propose a meeting" className="px-3 py-2.5 sm:px-4"
-                onSubmit={(event) => { event.preventDefault(); void saveMeeting(); }}>
-                <div className="flex flex-wrap items-end gap-2.5">
-                  <label className="grid gap-0.5 text-xs font-medium">
-                    {meetingDraft.startsAt.zone ? "Starts (" + meetingDraft.startsAt.zone + ")" : "Starts"}
-                    <input ref={meetingStartInput} type="datetime-local" required step={CELL_MINUTES * 60}
-                      min={weekStart + "T00:00"} max={dates[DAYS_PER_WEEK - 1] + "T23:30"}
-                      className={field} value={meetingDraft.startsAt.input} disabled={saving}
-                      aria-invalid={invalidStart || undefined} aria-describedby={invalidStart ? "meeting-time-error" : undefined}
-                      onChange={(event) => editMeetingTime("startsAt", event.currentTarget.value)} />
-                  </label>
-                  <label className="grid gap-0.5 text-xs font-medium">
-                    {meetingDraft.endsAt.zone ? "Ends (" + meetingDraft.endsAt.zone + ")" : "Ends"}
-                    <input type="datetime-local" required step={CELL_MINUTES * 60} className={field}
-                      value={meetingDraft.endsAt.input} disabled={saving}
-                      aria-invalid={invalidEnd || undefined} aria-describedby={invalidEnd ? "meeting-time-error" : undefined}
-                      onChange={(event) => editMeetingTime("endsAt", event.currentTarget.value)} />
-                  </label>
-                  <button type="submit" className={primaryButton} disabled={saving || !validMeetingRange}>
-                    {meetingSave.state === "saving" ? "Saving…" : "Save proposed meeting"}
-                  </button>
-                  <button type="button" className={secondaryButton} disabled={saving || !hasMeetingDraft}
-                    onClick={() => updateMeetingDraft(emptyMeetingDraft)}>Clear meeting time</button>
-                  {meetingSave.message && <p className={meetingSave.state === "error" ? "text-sm text-red-700" : "text-sm text-emerald-700"}
-                    role={meetingSave.state === "error" ? "alert" : "status"}>{meetingSave.message}</p>}
-                </div>
-                {meetingDraft.selectionError && <p className="mt-1 text-sm text-red-700" role="alert">{meetingDraft.selectionError}</p>}
-                {(invalidStart || invalidEnd) && <p id="meeting-time-error" className="mt-1 text-sm text-red-700" role="alert">
-                  Choose a valid Toronto date and time.
-                </p>}
-                {hasMeetingRange && draftStart >= draftEnd && (
-                  <p className="mt-1 text-sm text-red-700" role="alert">The meeting must end after it starts.</p>
+            {loadState === "loading" && <p className="px-4 py-12 text-center text-slate-600" role="status">Loading calendar…</p>}
+            {loadState === "error" && (
+              <div className="m-3 rounded-lg bg-red-50 p-4 text-red-800" role="alert">
+                <p>{message}</p>
+                {/* After signing in, the page reloads this calendar for the same project.
+                    登录后回到同一项目的周历。 */}
+                {accessIssue === "unauthorized" && <SignInLink className="mt-3" />}
+                {accessIssue === null && (
+                  <button type="button" className="mt-2 text-sm font-medium underline"
+                    onClick={() => void loadCalendar(undefined, weekStart)}>Try again</button>
                 )}
-              </form>
+              </div>
             )}
-          </>
-        )}
-      </section>
 
-      {loadState === "ready" && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 px-0.5 text-xs text-slate-600 sm:text-sm">
-          <span className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="h-2.5 w-3 rounded-sm border border-blue-500/75 bg-blue-300/85" /> Your availability
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="inline-grid size-4 place-items-center rounded-sm bg-violet-600/24 text-[10px] font-semibold text-violet-950">2</span>
-            Teammates available
-          </span>
-          <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-1 w-3 bg-rose-600" /> Proposed meeting</span>
-          {mode === "meeting" && <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-3 rounded-sm border-2 border-indigo-600 bg-indigo-200/25" /> Meeting draft</span>}
-          {cancellationMessage && <span role="status" className="text-emerald-700">{cancellationMessage}</span>}
+            {loadState === "ready" && (
+              <>
+                {!showFullDay && hasItemsOutsideWorkingHours && (
+                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:px-4">
+                    Some availability or meetings this week fall outside 8:00–22:00.
+                    <button type="button" className="font-medium underline" onClick={() => setShowFullDay(true)}>Show full day</button>
+                  </p>
+                )}
+
+                <div className="overflow-x-auto">
+                  <CalendarTimeline
+                    dates={dates} cells={cells} selected={selected} selectionMode={mode} disabled={saving}
+                    meetingsByCell={meetingsByCell} otherAvailabilityByCell={otherAvailabilityByCell}
+                    visibleSlots={visibleSlots}
+                    draft={mode === "meeting" && validMeetingRange ? { start: draftStart, end: draftEnd } : null}
+                    candidate={previewCandidate ? {
+                      start: Date.parse(previewCandidate.startsAt), end: Date.parse(previewCandidate.endsAt),
+                      fullAttendance: previewCandidate.fullAttendance,
+                    } : null}
+                    onBeginSelection={beginSelection} onContinueSelection={continueSelection} onActivateSlot={activateSlot}
+                    onEditDay={(day, trigger) => {
+                      setMode("availability");
+                      openPanel({ kind: "day", day }, trigger);
+                    }}
+                    onOpenMeetings={(meetingIds, trigger) => openPanel({ kind: "meetings", meetingIds }, trigger)}
+                  />
+                </div>
+
+                {mode === "availability" ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4">
+                    <div className="min-w-0 text-sm">
+                      {previewCandidate ? (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <p role="status" className="font-medium">
+                            {formatCandidate(previewCandidate)}
+                            <span className="ml-1.5 text-slate-600">
+                              {previewCandidate.availableUserIds.length}/{previewCandidate.availableUserIds.length + previewCandidate.unavailableUserIds.length} can attend
+                            </span>
+                          </p>
+                          <button type="button" className="rounded py-1 font-semibold text-blue-700 hover:underline"
+                            onClick={() => useCandidate(previewCandidate)}>Use this time</button>
+                          <button type="button" className="rounded py-1 text-slate-600 hover:underline"
+                            onClick={() => setPreviewCandidate(null)}>Clear preview</button>
+                        </div>
+                      ) : (
+                        <p className="flex flex-wrap items-center gap-x-2 font-medium text-slate-700">
+                          <span aria-hidden="true" className={`size-2 rounded-full ${hasUnsavedEdits ? "bg-amber-500" : "bg-emerald-500"}`} />
+                          {selected.size} half-hour blocks selected
+                          <span className="font-normal text-slate-500">· {hasUnsavedEdits ? "Unsaved changes" : "No unsaved changes"}</span>
+                        </p>
+                      )}
+                      {message && (
+                        <p className={saveState === "error" ? "mt-0.5 text-red-700" : "mt-0.5 text-emerald-700"}
+                          role={saveState === "error" ? "alert" : "status"}>{message}</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className={secondaryButton} disabled={saving || selected.size === 0}
+                        onClick={() => { setSelected(new Set()); setSaveState("idle"); setMessage(""); }}>Clear all</button>
+                      <button type="button" className={primaryButton} disabled={saving}
+                        onClick={() => void saveAvailability()}>
+                        {saveState === "saving" ? "Saving…" : "Save availability"}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form id="meeting-composer" aria-label="Propose a meeting"
+                    className="rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4"
+                    onSubmit={(event) => { event.preventDefault(); void saveMeeting(); }}>
+                    <div className="flex flex-wrap items-end gap-2.5">
+                      <label className="grid gap-0.5 text-xs font-medium">
+                        {meetingDraft.startsAt.zone ? "Starts (" + meetingDraft.startsAt.zone + ")" : "Starts"}
+                        <input ref={meetingStartInput} type="datetime-local" required step={CELL_MINUTES * 60}
+                          min={weekStart + "T00:00"} max={dates[DAYS_PER_WEEK - 1] + "T23:30"}
+                          className={field} value={meetingDraft.startsAt.input} disabled={saving}
+                          aria-invalid={invalidStart || undefined} aria-describedby={invalidStart ? "meeting-time-error" : undefined}
+                          onChange={(event) => editMeetingTime("startsAt", event.currentTarget.value)} />
+                      </label>
+                      <label className="grid gap-0.5 text-xs font-medium">
+                        {meetingDraft.endsAt.zone ? "Ends (" + meetingDraft.endsAt.zone + ")" : "Ends"}
+                        <input type="datetime-local" required step={CELL_MINUTES * 60} className={field}
+                          value={meetingDraft.endsAt.input} disabled={saving}
+                          aria-invalid={invalidEnd || undefined} aria-describedby={invalidEnd ? "meeting-time-error" : undefined}
+                          onChange={(event) => editMeetingTime("endsAt", event.currentTarget.value)} />
+                      </label>
+                      <button type="submit" className={primaryButton} disabled={saving || !validMeetingRange}>
+                        {meetingSave.state === "saving" ? "Saving…" : "Save proposed meeting"}
+                      </button>
+                      <button type="button" className={secondaryButton} disabled={saving || !hasMeetingDraft}
+                        onClick={() => updateMeetingDraft(emptyMeetingDraft)}>Clear meeting time</button>
+                      {meetingSave.message && <p className={meetingSave.state === "error" ? "text-sm text-red-700" : "text-sm text-emerald-700"}
+                        role={meetingSave.state === "error" ? "alert" : "status"}>{meetingSave.message}</p>}
+                    </div>
+                    {meetingDraft.selectionError && <p className="mt-1 text-sm text-red-700" role="alert">{meetingDraft.selectionError}</p>}
+                    {(invalidStart || invalidEnd) && <p id="meeting-time-error" className="mt-1 text-sm text-red-700" role="alert">
+                      Choose a valid Toronto date and time.
+                    </p>}
+                    {hasMeetingRange && draftStart >= draftEnd && (
+                      <p className="mt-1 text-sm text-red-700" role="alert">The meeting must end after it starts.</p>
+                    )}
+                  </form>
+                )}
+              </>
+            )}
+          </section>
+
+          {loadState === "ready" && (
+            <aside aria-label="Calendar tools" className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
+              <div className="flex border-b border-slate-200 px-1.5" role="group" aria-label="Calendar tools">
+                {([
+                  ["finder", "Find time", null],
+                  ["meetings", "Meetings", meetingSlots.length],
+                  ["members", "Members", `${visibleCount}/${members.length}`],
+                ] as const).map(([kind, label, count]) => (
+                  <button key={kind} type="button" disabled={saving}
+                    ref={kind === "meetings" ? meetingsButton : undefined}
+                    aria-pressed={activeTab === kind} aria-controls="calendar-panel"
+                    className={`-mb-px flex flex-1 items-center justify-center gap-1.5 border-b-2 px-1 py-3 text-sm disabled:opacity-50 ${activeTab === kind
+                      ? "border-blue-600 font-medium text-slate-900" : "border-transparent text-slate-600 enabled:hover:text-slate-900"}`}
+                    onClick={(event) => {
+                      if (kind === "finder") openPanel({ kind: "finder" }, event.currentTarget);
+                      else if (kind === "meetings") openPanel({ kind: "meetings" }, event.currentTarget);
+                      else openPanel({ kind: "members" }, event.currentTarget);
+                    }}>
+                    {label}
+                    {count !== null && (
+                      <span className={`rounded-full px-1.5 text-xs tabular-nums ${kind === "meetings" && meetingSlots.length > 0
+                        ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-600"}`}>{count}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              <section key={activeTab} id="calendar-panel" aria-labelledby="calendar-panel-title" className="p-4">
+                <div className={panel?.kind === "day" ? "mb-3 flex items-center justify-between gap-3" : "sr-only"}>
+                  <h3 ref={panelHeading} id="calendar-panel-title" tabIndex={-1} className="text-sm font-semibold focus:outline-none">
+                    {panelTitle}
+                  </h3>
+                  {panel?.kind === "day" && (
+                    <button type="button" className="rounded-md px-2.5 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"
+                      onClick={closePanel}>Close</button>
+                  )}
+                </div>
+
+                {activeTab === "finder" && (
+                  <div className="space-y-4">
+                    <div role="group" aria-labelledby="meeting-length-label">
+                      <p id="meeting-length-label" className="mb-1.5 text-xs font-medium text-slate-600">Meeting length</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {DURATIONS.map((minutes) => (
+                          <button key={minutes} type="button" aria-pressed={duration === minutes}
+                            className={`${chip} ${duration === minutes ? chipOn : chipOff}`}
+                            onClick={() => {
+                              setDuration(minutes);
+                              setPreviewCandidate(null);
+                            }}>{minutes} min</button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="mb-1.5 text-xs font-medium text-slate-600">Who needs to attend</p>
+                      <button type="button" className={`${chip} ${chipOn}`} disabled={saving}
+                        onClick={(event) => openPanel({ kind: "members" }, event.currentTarget)}>
+                        {visibleCount === members.length ? `Everyone · ${members.length}` : `${visibleCount} of ${members.length} people`}
+                      </button>
+                    </div>
+                    <section aria-labelledby="suggested-times-title" aria-live="polite">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h4 id="suggested-times-title" className="text-xs font-medium text-slate-600">Suggested times</h4>
+                        <Link href={detailsHref} className="text-xs font-medium text-blue-700 hover:underline">Candidate details</Link>
+                      </div>
+                      {visibleCount === 0 && <p className="mt-2 text-sm text-amber-800">Select at least one person in Members to see suggested times.</p>}
+                      {candidateState === "loading" && <p className="mt-2 text-sm text-slate-600">Finding times…</p>}
+                      {candidateState === "error" && <p className="mt-2 text-sm text-red-700" role="alert">{candidateMessage}</p>}
+                      {candidateState === "ready" && candidates.length === 0 && (
+                        <p className="mt-2 text-sm text-slate-600">No matching times found.</p>
+                      )}
+                      {candidateState === "ready" && candidates.length > 0 && (
+                        <>
+                          {!hasFullAttendance && <p className="mt-2 text-sm text-amber-800">No time works for everyone this week.</p>}
+                          <ol className="mt-2 space-y-2">
+                            {candidates.map((candidate) => {
+                              const { day, time } = formatMeetingRange(candidate.startsAt, candidate.endsAt);
+                              const share = visibleCount ? Math.min(100, Math.round(candidate.availableUserIds.length / visibleCount * 100)) : 0;
+                              return (
+                                <li key={candidate.startsAt} className="rounded-xl border border-slate-200 p-3">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-semibold">{day}</p>
+                                      <p className="text-xs text-slate-500">{time}</p>
+                                    </div>
+                                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${candidate.fullAttendance
+                                      ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
+                                      {candidate.availableUserIds.length}/{visibleCount}
+                                    </span>
+                                  </div>
+                                  <div className="mt-2 flex items-center gap-3">
+                                    <div aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                                      <div className="h-full rounded-full bg-violet-500" style={{ width: `${share}%` }} />
+                                    </div>
+                                    <button type="button" className={`${secondaryButton} min-h-8 py-1`} disabled={saving}
+                                      aria-label={"Preview " + formatCandidate(candidate)}
+                                      onClick={() => previewTime(candidate)}>Preview</button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        </>
+                      )}
+                    </section>
+                  </div>
+                )}
+
+                {activeTab === "members" && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p role="status" className="text-sm text-slate-600">{visibleCount} of {members.length} selected</p>
+                      <div className="flex gap-3">
+                        <button type="button" className={textLink} disabled={saving || visibleCount === members.length}
+                          onClick={() => updateVisibleMembers(members.map(({ userId }) => userId))}>Select all</button>
+                        <button type="button" className={textLink} disabled={saving || visibleCount === 0}
+                          onClick={() => updateVisibleMembers([])}>Clear</button>
+                      </div>
+                    </div>
+                    <ul className="divide-y divide-slate-100">
+                      {members.map((member) => (
+                        <li key={member.userId}>
+                          <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded px-1 text-sm hover:bg-slate-50">
+                            <input type="checkbox" checked={visibleMemberIds?.includes(member.userId) ?? false} disabled={saving}
+                              className="accent-blue-600" onChange={() => toggleVisibleMember(member.userId)} />
+                            <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600">
+                              {member.name.trim().charAt(0).toUpperCase()}
+                            </span>
+                            <span className="min-w-0 flex-1 break-words">
+                              {member.name}{member.userId === currentUserId ? " (you)" : ""}
+                            </span>
+                            <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${member.hasSubmitted
+                              ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
+                              {member.hasSubmitted ? "Ready" : "Pending"}
+                            </span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {activeTab === "meetings" && (
+                  <div>
+                    {panel?.kind === "meetings" && panel.meetingIds && (
+                      <button type="button" className={`${textLink} mb-2`}
+                        onClick={() => setPanel({ kind: "meetings" })}>All meetings</button>
+                    )}
+                    {shownMeetings.length === 0 ? (
+                      <p className="text-sm text-slate-600">
+                        {panel?.kind === "meetings" && panel.meetingIds ? "These meetings are no longer listed." : "No proposed meetings this week."}
+                      </p>
+                    ) : (
+                      <ul className="space-y-2">
+                        {shownMeetings.map((meeting) => {
+                          const { day, time } = formatMeetingRange(meeting.startsAt, meeting.endsAt);
+                          return (
+                            <li key={meeting.id} className="rounded-r-xl border border-l-[3px] border-slate-200 border-l-rose-600 px-3 py-2.5 text-sm">
+                              <p className="font-semibold">{day}</p>
+                              <p>{time}</p>
+                              <p className="mt-0.5 break-words text-xs text-slate-600">Proposed by {meeting.createdByName}</p>
+                              {meeting.createdBy === currentUserId && (
+                                <button type="button" disabled={saving} aria-label={"Cancel meeting on " + day + ", " + time}
+                                  className="mt-1 rounded py-1 font-medium text-rose-700 enabled:hover:underline disabled:opacity-50"
+                                  onClick={() => confirmCancellation(meeting)}>Cancel meeting</button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                {panel?.kind === "day" && (
+                  <DayAvailabilityForm key={dates[panel.day]}
+                    cells={cells.slice(panel.day * CELLS_PER_DAY, (panel.day + 1) * CELLS_PER_DAY)} disabled={saving}
+                    onApply={(first, end, available) => {
+                      const offset = panel.day * CELLS_PER_DAY;
+                      setCells(offset + first, offset + end - 1, available);
+                      closePanel();
+                    }}
+                  />
+                )}
+              </section>
+            </aside>
+          )}
         </div>
-      )}
 
-      <dialog ref={cancellationDialog} aria-labelledby="cancel-meeting-heading" aria-describedby="cancel-meeting-range"
-        className="m-auto w-[92vw] max-w-sm rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
-        onCancel={(event) => { event.preventDefault(); if (!cancellation?.pending) dismissCancellation(); }}>
-        {cancellation && cancellationRange && (
-          <form className="space-y-4 p-5 sm:p-6"
-            onSubmit={(event) => { event.preventDefault(); void cancelMeeting(); }}>
-            <h2 id="cancel-meeting-heading" className="text-lg font-semibold">Cancel proposed meeting?</h2>
-            <p id="cancel-meeting-range" className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-700">
-              <span className="block font-medium text-slate-900">{cancellationRange.day}</span>
-              <span>{cancellationRange.time}</span>
-            </p>
-            {cancellation.error && <p className="text-sm text-rose-800" role="alert">{cancellation.error}</p>}
-            <div className="flex flex-wrap justify-end gap-2">
-              <button type="button" disabled={cancellation.pending}
-                className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold enabled:hover:bg-slate-50 disabled:opacity-50"
-                onClick={dismissCancellation}>
-                Keep meeting
-              </button>
-              <button type="submit" disabled={cancellation.pending}
-                className="rounded-md bg-rose-700 px-3 py-2 text-sm font-semibold text-white enabled:hover:bg-rose-800 disabled:opacity-50">
-                {cancellation.pending ? "Cancelling…" : "Confirm cancellation"}
-              </button>
-            </div>
-          </form>
+        {loadState === "ready" && cancellationMessage && (
+          <p role="status" className="mt-2.5 text-sm text-emerald-700">{cancellationMessage}</p>
         )}
-      </dialog>
-    </main>
+
+        <dialog ref={cancellationDialog} aria-labelledby="cancel-meeting-heading" aria-describedby="cancel-meeting-range"
+          className="m-auto w-[92vw] max-w-sm rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
+          onCancel={(event) => { event.preventDefault(); if (!cancellation?.pending) dismissCancellation(); }}>
+          {cancellation && cancellationRange && (
+            <form className="space-y-4 p-5 sm:p-6"
+              onSubmit={(event) => { event.preventDefault(); void cancelMeeting(); }}>
+              <h2 id="cancel-meeting-heading" className="text-lg font-semibold">Cancel proposed meeting?</h2>
+              <p id="cancel-meeting-range" className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-700">
+                <span className="block font-medium text-slate-900">{cancellationRange.day}</span>
+                <span>{cancellationRange.time}</span>
+              </p>
+              {cancellation.error && <p className="text-sm text-rose-800" role="alert">{cancellation.error}</p>}
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" disabled={cancellation.pending}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold enabled:hover:bg-slate-50 disabled:opacity-50"
+                  onClick={dismissCancellation}>
+                  Keep meeting
+                </button>
+                <button type="submit" disabled={cancellation.pending}
+                  className="rounded-lg bg-rose-700 px-3 py-2 text-sm font-semibold text-white enabled:hover:bg-rose-800 disabled:opacity-50">
+                  {cancellation.pending ? "Cancelling…" : "Confirm cancellation"}
+                </button>
+              </div>
+            </form>
+          )}
+        </dialog>
+      </main>
+    </>
   );
 }

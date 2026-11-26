@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import SignInLink from "@/components/auth/SignInLink";
+import { cn } from "@/lib/utils";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 
 type Experiment = {
@@ -17,6 +18,8 @@ type Resource = {
   type: string;
   mimeType: string;
   sizeBytes: string | null;
+  uploadedBy?: string;
+  createdAt?: string;
 };
 
 type ResourceManagerProps = {
@@ -44,6 +47,12 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [uploadError, setUploadError] = useState("");
   const [uploadMessage, setUploadMessage] = useState("");
   const [createError, setCreateError] = useState("");
+  // Uploader names for the file table; the list still works if this read fails.
+  // 文件表格中显示的上传者姓名；该读取失败时列表仍可正常使用。
+  const [memberNames, setMemberNames] = useState<Record<string, string>>({});
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const uploadDialogRef = useRef<HTMLDialogElement>(null);
+  const experimentDialogRef = useRef<HTMLDialogElement>(null);
 
   /**
    * Leave the resource view when the session (401) or project membership (confirmed 403) is gone,
@@ -107,6 +116,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         if (!controller.signal.aborted) {
           setExperiments(experimentsData.experiments);
           setResources(resourcesData.resources);
+          setHasLoaded(true);
         }
       } catch {
         if (!controller.signal.aborted) {
@@ -121,6 +131,20 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
     void loadData();
     return () => controller.abort();
   }, [projectId, selectedExperiment]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/projects/${encodeURIComponent(projectId)}/members`, { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const data = (await response.json()) as { members?: Array<{ userId: string; name: string }> };
+        if (!controller.signal.aborted && data.members) {
+          setMemberNames(Object.fromEntries(data.members.map(({ userId, name }) => [userId, name])));
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [projectId]);
 
   async function handleCreateExperiment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -153,6 +177,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       setExperiments((current) => [data.experiment, ...current]);
       setName("");
       setDescription("");
+      experimentDialogRef.current?.close();
     } catch (error) {
       if (error instanceof ProjectAccessError) {
         showAccessIssue(error.issue);
@@ -232,6 +257,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       }
 
       setUploadMessage("File uploaded successfully.");
+      uploadDialogRef.current?.close();
       setUploadFile(null);
       setUploadTitle("");
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -331,248 +357,396 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
     }
   }
 
-  if (loading) return <p className="mt-8 text-slate-600">Loading resources...</p>;
+  const selected = experiments.find((experiment) => experiment.id === selectedExperiment) ?? null;
+  const experimentNames = Object.fromEntries(experiments.map((experiment) => [experiment.id, experiment.name]));
+  const totalBytes = resources.reduce((sum, resource) => sum + Number(resource.sizeBytes ?? 0), 0);
+
+  function openUpload() {
+    setUploadError("");
+    uploadDialogRef.current?.showModal();
+  }
+
+  function openNewExperiment() {
+    setCreateError("");
+    experimentDialogRef.current?.showModal();
+  }
+
+  const heading = (
+    <header className="mb-5 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Resources</h1>
+        <p className="mt-0.5 text-sm text-slate-600">Experiments and the files your lab shares.</p>
+      </div>
+      {hasLoaded && !accessIssue && !error && (
+        <div className="flex w-full gap-2 sm:w-auto">
+          <button type="button" className={cn(secondaryButton, "flex-1 sm:flex-none")} onClick={openNewExperiment}>
+            <span aria-hidden="true">+</span> New experiment
+          </button>
+          <button type="button" className={cn(primaryButton, "flex-1 sm:flex-none")} onClick={openUpload}>
+            <span aria-hidden="true">↑</span> Upload
+          </button>
+        </div>
+      )}
+    </header>
+  );
+
+  if (loading && !hasLoaded) return <>{heading}<p className="text-slate-600">Loading resources...</p></>;
 
   if (accessIssue === "unauthorized") {
     return (
-      <div role="alert" className="mt-8 text-red-700">
-        <p>You are not signed in. Sign in to manage this project&apos;s resources.</p>
-        <SignInLink className="mt-3" />
-      </div>
+      <>
+        {heading}
+        <div role="alert" className="rounded-xl bg-red-50 p-4 text-red-800">
+          <p>You are not signed in. Sign in to manage this project&apos;s resources.</p>
+          <SignInLink className="mt-3" />
+        </div>
+      </>
     );
   }
 
   if (accessIssue === "forbidden") {
     return (
-      <p role="alert" className="mt-8 text-red-700">
-        You are signed in, but your account does not have access to this project.
-      </p>
+      <>
+        {heading}
+        <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-800">
+          You are signed in, but your account does not have access to this project.
+        </p>
+      </>
     );
   }
 
   if (error) {
     return (
-      <p role="alert" className="mt-8 text-red-700">
-        {error}
-      </p>
+      <>
+        {heading}
+        <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-800">
+          {error}
+        </p>
+      </>
     );
   }
 
   return (
-    <div className="mt-8 space-y-10">
-      <section>
-        <h2 className="text-xl font-semibold">Experiments</h2>
+    <>
+      {heading}
 
-        <form onSubmit={handleCreateExperiment} className="mt-4 space-y-3 rounded-lg border p-4">
-          <label className="block text-sm font-medium" htmlFor="experiment-name">
-            Experiment name
-          </label>
-          <input
-            id="experiment-name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            maxLength={200}
-            required
-            className="w-full rounded-md border px-3 py-2"
-            placeholder="e.g. Cell growth study"
-          />
+      {uploadMessage && (
+        <p role="status" className="mb-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{uploadMessage}</p>
+      )}
 
-          <label className="block text-sm font-medium" htmlFor="experiment-description">
-            Description (optional)
-          </label>
-          <textarea
-            id="experiment-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            maxLength={2000}
-            rows={3}
-            className="w-full rounded-md border px-3 py-2"
-            placeholder="Briefly describe the experiment"
-          />
-
-          {createError && (
-            <p role="alert" className="text-sm text-red-700">{createError}</p>
-          )}
-
-          <button
-            type="submit"
-            disabled={creating}
-            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {creating ? "Creating..." : "Create Experiment"}
-          </button>
-        </form>
-
-        {experiments.length === 0 ? (
-          <p className="mt-3 text-slate-500">No experiments yet.</p>
-        ) : (
-          <div className="mt-4 space-y-3">
-            {experiments.map((experiment) => (
-              <div key={experiment.id} className="rounded-lg border p-4">
-                <h3 className="font-medium">{experiment.name}</h3>
-                {experiment.description && (
-                  <p className="mt-1 text-sm text-slate-600">
-                    {experiment.description}
-                  </p>
-                )}
-              </div>
-            ))}
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 min-[900px]:grid-cols-[240px_minmax(0,1fr)]">
+        <nav aria-label="Filter by experiment"
+          className="flex gap-1.5 overflow-x-auto pb-1 min-[900px]:flex-col min-[900px]:gap-0.5 min-[900px]:overflow-visible min-[900px]:pb-0">
+          <ExperimentLink active={selectedExperiment === ""} label="All resources" badge="≡"
+            badgeClass="bg-slate-100 text-slate-600" onSelect={() => setSelectedExperiment("")} />
+          <div className="mt-4 mb-1 hidden items-center justify-between px-2.5 min-[900px]:flex">
+            <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Experiments</span>
+            <button type="button" onClick={openNewExperiment} aria-label="New experiment"
+              className="grid size-6 place-items-center rounded-md text-slate-500 hover:bg-slate-200/60 hover:text-slate-800">+</button>
           </div>
-        )}
-      </section>
-
-      <section>
-        <h2 className="text-xl font-semibold">Upload a File</h2>
-
-        <form onSubmit={handleUpload} className="mt-4 space-y-4 rounded-lg border p-4">
-          <div>
-            <label htmlFor="upload-file" className="block text-sm font-medium">
-              Choose file
-            </label>
-            <input
-              id="upload-file"
-              ref={fileInputRef}
-              type="file"
-              required
-              disabled={uploading}
-              onChange={(event) => {
-                const file = event.target.files?.[0] ?? null;
-                setUploadFile(file);
-                setUploadTitle(file?.name ?? "");
-              }}
-              className="mt-2 block w-full text-sm"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="upload-title" className="block text-sm font-medium">
-              Resource title
-            </label>
-            <input
-              id="upload-title"
-              value={uploadTitle}
-              onChange={(event) => setUploadTitle(event.target.value)}
-              maxLength={200}
-              required
-              disabled={uploading}
-              className="mt-2 w-full rounded-md border px-3 py-2"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="upload-type" className="block text-sm font-medium">
-              Resource type
-            </label>
-            <select
-              id="upload-type"
-              value={uploadType}
-              onChange={(event) => setUploadType(event.target.value)}
-              disabled={uploading}
-              className="mt-2 w-full rounded-md border px-3 py-2"
-            >
-              <option value="document">Document</option>
-              <option value="dataset">Dataset</option>
-              <option value="image">Image</option>
-              <option value="other">Other</option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="upload-experiment" className="block text-sm font-medium">
-              Experiment (optional)
-            </label>
-            <select
-              id="upload-experiment"
-              value={uploadExperiment}
-              onChange={(event) => setUploadExperiment(event.target.value)}
-              disabled={uploading}
-              className="mt-2 w-full rounded-md border px-3 py-2"
-            >
-              <option value="">No experiment</option>
-              {experiments.map((experiment) => (
-                <option key={experiment.id} value={experiment.id}>
-                  {experiment.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {uploadError && (
-            <p role="alert" className="text-sm text-red-700">{uploadError}</p>
-          )}
-          {uploadMessage && (
-            <p role="status" className="text-sm text-green-700">{uploadMessage}</p>
-          )}
-
-          <button
-            type="submit"
-            disabled={uploading || !uploadFile}
-            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {uploading ? "Uploading..." : "Upload File"}
-          </button>
-        </form>
-      </section>
-
-      <section>
-        <h2 className="text-xl font-semibold">Shared Resources</h2>
-
-        <label htmlFor="experiment-filter" className="mt-4 block text-sm font-medium">
-          Filter by experiment
-        </label>
-        <select
-          id="experiment-filter"
-          value={selectedExperiment}
-          onChange={(event) => setSelectedExperiment(event.target.value)}
-          className="mt-2 w-full rounded-md border px-3 py-2 sm:max-w-sm"
-        >
-          <option value="">All experiments</option>
           {experiments.map((experiment) => (
-            <option key={experiment.id} value={experiment.id}>
-              {experiment.name}
-            </option>
+            <ExperimentLink key={experiment.id} active={selectedExperiment === experiment.id} label={experiment.name}
+              badge={experimentInitials(experiment.name)} badgeClass={experimentColor(experiment.id)}
+              onSelect={() => setSelectedExperiment(experiment.id)} />
           ))}
-        </select>
+          {experiments.length === 0 && (
+            <button type="button" onClick={openNewExperiment}
+              className="hidden px-2.5 py-1.5 text-left text-sm text-slate-500 hover:text-slate-800 min-[900px]:block">
+              Create your first experiment to group files.
+            </button>
+          )}
+        </nav>
 
-        {resources.length === 0 ? (
-          <p className="mt-3 text-slate-500">No resources available.</p>
-        ) : (
-          <div className="mt-4 space-y-3">
-            {resources.map((resource) => (
-              <div
-                key={resource.id}
-                className="flex items-center justify-between rounded-lg border p-4"
-              >
-                <div>
-                  <h3 className="font-medium">{resource.title}</h3>
-                  <p className="mt-1 text-sm text-slate-500">
-                    {resource.type}
-                    {resource.sizeBytes && ` · ${resource.sizeBytes} bytes`}
-                  </p>
-                </div>
-
-                <div className="ml-4 flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleDownload(resource.id)}
-                    className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-slate-50"
-                  >
-                    Download
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(resource.id)}
-                    className="rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
-                  >
-                    Delete
-                  </button>
-                </div>
-              </div>
-            ))}
+        <section aria-labelledby="resource-list-title" className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-200 px-4 py-4 sm:px-5">
+            <h2 id="resource-list-title" className="text-lg font-semibold">{selected ? selected.name : "All resources"}</h2>
+            <p className="mt-0.5 text-sm text-slate-600">
+              {selected ? selected.description || "No description." : "Every file shared in this project."}
+            </p>
+            {!loading && (
+              <p className="mt-2 flex gap-3 text-xs text-slate-500">
+                <span>{resources.length} {resources.length === 1 ? "file" : "files"}</span>
+                {totalBytes > 0 && <span>{formatBytes(totalBytes)}</span>}
+              </p>
+            )}
           </div>
-        )}
-      </section>
-    </div>
+
+          {loading ? (
+            <p role="status" className="px-5 py-12 text-center text-sm text-slate-600">Loading resources...</p>
+          ) : resources.length === 0 ? (
+            <div className="px-5 py-14 text-center">
+              <div aria-hidden="true" className="mx-auto mb-4 grid size-14 place-items-center rounded-2xl bg-blue-50 text-2xl text-blue-600">↑</div>
+              <h3 className="font-semibold">{selected ? "No files in this experiment yet" : "Share your first file"}</h3>
+              <p className="mx-auto mt-1 max-w-sm text-sm text-slate-600">
+                Upload protocols, datasets, or images so everyone on the project works from the same version.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                <button type="button" className={primaryButton} onClick={openUpload}>Upload a file</button>
+                {!selected && <button type="button" className={secondaryButton} onClick={openNewExperiment}>Create experiment</button>}
+              </div>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
+                    <th scope="col" className="px-4 py-2.5 font-medium sm:px-5">Name</th>
+                    <th scope="col" className="px-3 py-2.5 font-medium">Type</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-medium lg:table-cell">Experiment</th>
+                    <th scope="col" className="px-3 py-2.5 font-medium">Uploaded by</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-medium lg:table-cell">Date</th>
+                    <th scope="col" className="px-3 py-2.5 text-right font-medium">Size</th>
+                    <th scope="col" className="px-4 py-2.5 sm:px-5"><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {resources.map((resource) => {
+                    const icon = fileIcon(resource);
+                    const uploader = resource.uploadedBy ? memberNames[resource.uploadedBy] : undefined;
+                    return (
+                      <tr key={resource.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3 sm:px-5">
+                          <div className="flex items-center gap-3">
+                            <span aria-hidden="true" className={cn("grid size-9 shrink-0 place-items-center rounded-lg text-[10px] font-bold", icon.className)}>
+                              {icon.label}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="truncate font-medium">{resource.title}</p>
+                              <p className="truncate text-xs text-slate-500">{resource.mimeType}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-700 capitalize">{resource.type}</span>
+                        </td>
+                        <td className="hidden px-3 py-3 text-slate-600 lg:table-cell">
+                          {resource.experimentId ? experimentNames[resource.experimentId] ?? "—" : "—"}
+                        </td>
+                        <td className="px-3 py-3">
+                          {uploader ? (
+                            <span className="flex items-center gap-2">
+                              <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-slate-100 text-[10px] font-semibold text-slate-600">
+                                {uploader.trim().charAt(0).toUpperCase()}
+                              </span>
+                              <span className="truncate">{uploader}</span>
+                            </span>
+                          ) : <span className="text-slate-400">—</span>}
+                        </td>
+                        <td className="hidden px-3 py-3 whitespace-nowrap text-slate-600 lg:table-cell">
+                          {resource.createdAt ? formatDate(resource.createdAt) : "—"}
+                        </td>
+                        <td className="px-3 py-3 text-right whitespace-nowrap text-slate-600 tabular-nums">
+                          {resource.sizeBytes ? formatBytes(Number(resource.sizeBytes)) : "—"}
+                        </td>
+                        <td className="px-4 py-3 sm:px-5">
+                          <div className="flex justify-end gap-1">
+                            <button type="button" onClick={() => void handleDownload(resource.id)}
+                              aria-label={`Download ${resource.title}`}
+                              className="rounded-md px-2.5 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100">
+                              Download
+                            </button>
+                            <button type="button" onClick={() => void handleDelete(resource.id)}
+                              aria-label={`Delete ${resource.title}`}
+                              className="rounded-md px-2.5 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50">
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+
+      <dialog ref={experimentDialogRef} aria-labelledby="experiment-dialog-title"
+        className="m-auto w-[calc(100vw-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/45">
+        <form onSubmit={handleCreateExperiment}>
+          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+            <h2 id="experiment-dialog-title" className="font-semibold">New experiment</h2>
+            <button type="button" aria-label="Close" onClick={() => experimentDialogRef.current?.close()}
+              className="grid size-8 place-items-center rounded-md text-slate-500 hover:bg-slate-100">✕</button>
+          </div>
+          <div className="space-y-4 px-5 py-4">
+            <div>
+              <label className="mb-1.5 block text-sm font-medium" htmlFor="experiment-name">Experiment name</label>
+              <input id="experiment-name" value={name} onChange={(event) => setName(event.target.value)}
+                maxLength={200} required className={inputClass} placeholder="Cell growth study" />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-sm font-medium" htmlFor="experiment-description">
+                Description <span className="font-normal text-slate-500">(optional)</span>
+              </label>
+              <textarea id="experiment-description" value={description} onChange={(event) => setDescription(event.target.value)}
+                maxLength={2000} rows={3} className={cn(inputClass, "py-2")}
+                placeholder="Track HeLa proliferation under three media conditions." />
+            </div>
+            {createError && <p role="alert" className="text-sm text-red-700">{createError}</p>}
+          </div>
+          <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5">
+            <button type="button" className={secondaryButton} onClick={() => experimentDialogRef.current?.close()}>Cancel</button>
+            <button type="submit" disabled={creating} className={primaryButton}>
+              {creating ? "Creating..." : "Create experiment"}
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog ref={uploadDialogRef} aria-labelledby="upload-dialog-title"
+        onCancel={(event) => { if (uploading) event.preventDefault(); }}
+        className="m-auto w-[calc(100vw-2rem)] max-w-lg rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/45">
+        <form onSubmit={handleUpload}>
+          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+            <h2 id="upload-dialog-title" className="font-semibold">Upload a file</h2>
+            <button type="button" aria-label="Close" disabled={uploading} onClick={() => uploadDialogRef.current?.close()}
+              className="grid size-8 place-items-center rounded-md text-slate-500 hover:bg-slate-100 disabled:opacity-50">✕</button>
+          </div>
+          <div className="space-y-4 px-5 py-4">
+            <label htmlFor="upload-file"
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                event.preventDefault();
+                const file = event.dataTransfer.files[0];
+                if (!file || uploading || !fileInputRef.current) return;
+                fileInputRef.current.files = event.dataTransfer.files;
+                setUploadFile(file);
+                setUploadTitle(file.name);
+              }}
+              className="block cursor-pointer rounded-xl border-[1.5px] border-dashed border-blue-200 bg-blue-50/50 px-4 py-6 text-center text-sm text-slate-600 hover:border-blue-300">
+              <span aria-hidden="true" className="mb-1 block text-xl text-blue-600">↑</span>
+              Drag a file here or <span className="font-medium text-blue-700">choose a file</span>
+              <input id="upload-file" ref={fileInputRef} type="file" required disabled={uploading} className="sr-only"
+                onChange={(event) => {
+                  const file = event.target.files?.[0] ?? null;
+                  setUploadFile(file);
+                  setUploadTitle(file?.name ?? "");
+                }} />
+            </label>
+            {uploadFile && (
+              <p className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                <span className="min-w-0 flex-1 truncate font-medium">{uploadFile.name}</span>
+                <span className="shrink-0 text-xs text-slate-500">{formatBytes(uploadFile.size)}</span>
+              </p>
+            )}
+            <div>
+              <label htmlFor="upload-title" className="mb-1.5 block text-sm font-medium">Resource title</label>
+              <input id="upload-title" value={uploadTitle} onChange={(event) => setUploadTitle(event.target.value)}
+                maxLength={200} required disabled={uploading} className={inputClass} />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="upload-type" className="mb-1.5 block text-sm font-medium">Resource type</label>
+                <select id="upload-type" value={uploadType} onChange={(event) => setUploadType(event.target.value)}
+                  disabled={uploading} className={inputClass}>
+                  <option value="document">Document</option>
+                  <option value="dataset">Dataset</option>
+                  <option value="image">Image</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="upload-experiment" className="mb-1.5 block text-sm font-medium">
+                  Experiment <span className="font-normal text-slate-500">(optional)</span>
+                </label>
+                <select id="upload-experiment" value={uploadExperiment} onChange={(event) => setUploadExperiment(event.target.value)}
+                  disabled={uploading} className={inputClass}>
+                  <option value="">No experiment</option>
+                  {experiments.map((experiment) => (
+                    <option key={experiment.id} value={experiment.id}>{experiment.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {uploadError && <p role="alert" className="text-sm text-red-700">{uploadError}</p>}
+          </div>
+          <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5">
+            <button type="button" className={secondaryButton} disabled={uploading} onClick={() => uploadDialogRef.current?.close()}>Cancel</button>
+            <button type="submit" disabled={uploading || !uploadFile} className={primaryButton}>
+              {uploading ? "Uploading..." : "Upload file"}
+            </button>
+          </div>
+        </form>
+      </dialog>
+    </>
   );
+}
+
+const secondaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
+const primaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-sm font-medium text-white enabled:hover:bg-blue-700 disabled:opacity-50";
+const inputClass = "block min-h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:opacity-60";
+const EXPERIMENT_COLORS = [
+  "bg-teal-50 text-teal-800",
+  "bg-orange-50 text-orange-800",
+  "bg-violet-50 text-violet-800",
+  "bg-amber-50 text-amber-800",
+  "bg-sky-50 text-sky-800",
+  "bg-pink-50 text-pink-800",
+];
+
+/**
+ * One entry in the experiment list: a sidebar row on wide screens, a chip on narrow ones.
+ * 实验列表中的一项：宽屏时为侧栏行，窄屏时为标签。
+ */
+function ExperimentLink({ active, label, badge, badgeClass, onSelect }: {
+  active: boolean;
+  label: string;
+  badge: string;
+  badgeClass: string;
+  onSelect: () => void;
+}) {
+  return (
+    <button type="button" aria-pressed={active} onClick={onSelect}
+      className={cn(
+        "flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm min-[900px]:w-full",
+        "max-[899px]:border max-[899px]:bg-white",
+        active
+          ? "bg-white font-medium text-slate-900 shadow-[0_0_0_1px_rgb(226_232_240)] max-[899px]:border-blue-500"
+          : "text-slate-600 hover:bg-slate-200/50 max-[899px]:border-slate-200",
+      )}>
+      <span aria-hidden="true" className={cn("grid size-6 shrink-0 place-items-center rounded-md text-[10px] font-semibold", badgeClass)}>
+        {badge}
+      </span>
+      <span className="min-w-0 truncate">{label}</span>
+    </button>
+  );
+}
+
+function experimentInitials(name: string) {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  return (words.length > 1 ? words[0][0] + words[1][0] : name.trim().slice(0, 2)).toUpperCase();
+}
+
+/** A stable badge color per experiment. 每个实验固定的标识颜色。 */
+function experimentColor(id: string) {
+  let hash = 0;
+  for (const character of id) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  return EXPERIMENT_COLORS[hash % EXPERIMENT_COLORS.length];
+}
+
+function fileIcon({ type, mimeType }: { type: string; mimeType: string }) {
+  if (mimeType === "application/pdf") return { label: "PDF", className: "bg-red-50 text-red-700" };
+  if (type === "image" || mimeType.startsWith("image/")) return { label: "IMG", className: "bg-blue-50 text-blue-700" };
+  if (type === "dataset" || /csv|spreadsheet|excel/.test(mimeType)) return { label: "DATA", className: "bg-emerald-50 text-emerald-700" };
+  if (type === "document") return { label: "DOC", className: "bg-sky-50 text-sky-700" };
+  return { label: "FILE", className: "bg-slate-100 text-slate-600" };
+}
+
+function formatBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes))} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+function formatDate(iso: string) {
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Toronto" })
+    .format(new Date(iso));
 }

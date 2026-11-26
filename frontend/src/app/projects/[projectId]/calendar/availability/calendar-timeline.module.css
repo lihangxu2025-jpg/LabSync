@@ -1,7 +1,11 @@
 .week {
-  --day-column: clamp(3.5rem, 8vw, 6.5rem);
-  --day-height: clamp(2.75rem, 7.5svh, 4.25rem);
+  --day-column: clamp(4rem, 8vw, 6rem);
+  --day-height: clamp(2.875rem, 7svh, 3.5rem);
+  /* Keep every half-hour slot at least 22px wide; the wrapper scrolls sideways when the card is narrower.
+     每个半小时格至少 22px 宽；卡片更窄时由外层容器横向滚动。 */
+  min-width: calc(var(--day-column) + var(--slots) * 22px);
   container-type: inline-size;
+  user-select: none;
 }
 
 .row {
@@ -10,33 +14,23 @@
 }
 
 .axis {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
   position: relative;
   min-width: 0;
-  padding-block: 0.45rem;
+  height: 2rem;
   font-variant-numeric: tabular-nums;
 }
 
+/* Each label sits just right of its hour line. 每个刻度标签紧贴在对应整点线的右侧。 */
 .tick {
   position: absolute;
-  translate: -50%;
-}
-
-.tick:first-child {
-  position: static;
-  translate: 0.25rem;
-}
-
-.tick:last-child {
-  position: static;
-  translate: -0.25rem;
+  top: 50%;
+  translate: 0.25rem -50%;
+  white-space: nowrap;
 }
 
 .day {
   min-height: var(--day-height);
-  border-block-end: 2px solid #c4cfde;
+  border-block-end: 1px solid #e2e8f0;
 }
 
 .day:last-child {
@@ -50,9 +44,14 @@
   min-width: 0;
   position: relative;
   border-inline-start: 1px solid #e2e8f0;
+  /* Hour lines over fainter half-hour lines. 整点线叠在较浅的半点线上。 */
   background-image:
-    repeating-linear-gradient(to right, transparent 0 calc(100% / 8 - 1px), #e2e8f0 calc(100% / 8 - 1px) calc(100% / 8)),
-    repeating-linear-gradient(to right, transparent 0 calc(100% / 24 - 1px), #eef2f7 calc(100% / 24 - 1px) calc(100% / 24));
+    repeating-linear-gradient(to right, transparent 0 calc(200% / var(--slots) - 1px), #e2e8f0 calc(200% / var(--slots) - 1px) calc(200% / var(--slots))),
+    repeating-linear-gradient(to right, transparent 0 calc(100% / var(--slots) - 1px), #f1f5f9 calc(100% / var(--slots) - 1px) calc(100% / var(--slots)));
+}
+
+.weekend {
+  background-color: rgb(248 250 252);
 }
 
 .slot {
@@ -72,35 +71,32 @@
   pointer-events: none;
 }
 
-.ownBlock {
-  position: relative;
-}
-
-.ownBlock::after {
-  /* Keep the personal outline readable where teammate fills overlap it. */
-  content: "";
-  position: absolute;
-  z-index: 2;
-  inset: 0;
-  border: 1px solid currentColor;
-  border-radius: inherit;
-}
-
+/* Teammates' availability fills the whole row height, under your own blocks.
+   队友的空闲铺满整行高度，位于你自己的时段之下。 */
 .coverageBlock {
-  align-self: end;
-  block-size: 50%;
+  z-index: 0;
   display: grid;
-  place-items: center;
+  place-items: end start;
+  padding: 0 0 0.125rem 0.25rem;
   container-type: inline-size;
 }
 
+.ownBlock {
+  z-index: 1;
+  margin-block: 0.375rem;
+  border-width: 2px;
+  border-radius: 0.375rem;
+}
+
 .highlightBlock {
-  margin-block-start: 0.3rem;
-  border-radius: 0.3rem 0.3rem 0 0;
+  z-index: 3;
+  margin-block: 0.1875rem;
+  border-radius: 0.375rem;
 }
 
 .coverageCount {
   display: none;
+  line-height: 1;
 }
 
 @container (min-width: 1.25rem) {
@@ -110,8 +106,9 @@
 }
 
 .segment {
+  z-index: 3;
   grid-row: 1;
-  align-self: end;
+  align-self: start;
   block-size: 0.875rem;
   position: relative;
   min-width: 0;
@@ -120,11 +117,5 @@
 @container (max-width: 40rem) {
   .tick:nth-child(even) {
     display: none;
-  }
-
-  .track {
-    background-image: repeating-linear-gradient(
-      to right, transparent 0 calc(100% / 4 - 1px), #e2e8f0 calc(100% / 4 - 1px) calc(100% / 4)
-    );
   }
 }
