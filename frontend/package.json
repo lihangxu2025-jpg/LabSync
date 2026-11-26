@@ -4,7 +4,8 @@
   "scripts": {
     "dev": "next dev --webpack",
     "build": "next build --webpack",
-    "start": "next start"
+    "start": "next start",
+    "test": "node --experimental-strip-types --test test/*.test.mts"
   },
   "dependencies": {
     "clsx": "^2.1.1",

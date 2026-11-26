@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import SignInLink from "@/components/auth/SignInLink";
+import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 
 type Experiment = {
   id: string;
@@ -26,6 +28,9 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [resources, setResources] = useState<Resource[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // 401 and 403 get their own messages; other failures keep the generic one.
+  // 401 和 403 使用各自的提示，其他失败沿用通用提示。
+  const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [creating, setCreating] = useState(false);
@@ -40,12 +45,29 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [uploadMessage, setUploadMessage] = useState("");
   const [createError, setCreateError] = useState("");
 
+  /**
+   * Leave the resource view when the session (401) or project membership (confirmed 403) is gone,
+   * dropping experiments and files loaded under the old access.
+   * Operation-level 403s, such as deleting another member's file, never reach this function.
+   * 会话（401）或项目成员资格（经复核的 403）失效时退出资源视图，并清除旧权限下加载的实验和文件。
+   * 操作级 403（例如删除其他成员的文件）不会进入此函数。
+   */
+  function showAccessIssue(issue: AccessIssue) {
+    setExperiments([]);
+    setResources([]);
+    setUploadMessage("");
+    setUploadError("");
+    setCreateError("");
+    setAccessIssue(issue);
+  }
+
   useEffect(() => {
     const controller = new AbortController();
 
     async function loadData() {
       setLoading(true);
       setError("");
+      setAccessIssue(null);
 
       try {
         const base = `/api/projects/${encodeURIComponent(projectId)}`;
@@ -64,6 +86,17 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
           ),
         ]);
 
+        const statuses = [experimentsResponse.status, resourcesResponse.status];
+        if (statuses.includes(401) || statuses.includes(403)) {
+          if (!controller.signal.aborted) {
+            // Drop data from an earlier session so it is not shown without access.
+            // 清除之前会话加载的数据，失去权限后不再显示。
+            setExperiments([]);
+            setResources([]);
+            setAccessIssue(statuses.includes(401) ? "unauthorized" : "forbidden");
+          }
+          return;
+        }
         if (!experimentsResponse.ok || !resourcesResponse.ok) {
           throw new Error("Failed to load project data.");
         }
@@ -111,6 +144,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         },
       );
 
+      await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         throw new Error("Failed to create experiment.");
       }
@@ -119,7 +153,11 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       setExperiments((current) => [data.experiment, ...current]);
       setName("");
       setDescription("");
-    } catch {
+    } catch (error) {
+      if (error instanceof ProjectAccessError) {
+        showAccessIssue(error.issue);
+        return;
+      }
       setCreateError("Could not create experiment. Please try again.");
     } finally {
       setCreating(false);
@@ -153,6 +191,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         }),
       });
 
+      await throwIfProjectAccessLost(projectId, initResponse);
       if (!initResponse.ok) {
         throw new Error("Could not initialize the upload.");
       }
@@ -168,8 +207,13 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         body: uploadFile,
       });
 
+      // This response comes from cloud storage, not the project API, so a 403 here is a storage
+      // rejection (for example an expired upload link), never a membership change.
+      // 该响应来自云存储而非项目接口，因此这里的 403 是存储拒绝（例如上传链接过期），与成员资格无关。
       if (!fileResponse.ok) {
-        throw new Error("File upload failed.");
+        throw new Error(fileResponse.status === 403
+          ? "Cloud storage rejected the upload. The upload link may have expired; try again."
+          : "File upload failed.");
       }
 
       const completeResponse = await fetch(
@@ -177,8 +221,14 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         { method: "POST" },
       );
 
+      await throwIfProjectAccessLost(projectId, completeResponse);
       if (!completeResponse.ok) {
-        throw new Error("Could not confirm the uploaded file.");
+        // A member who did not start this upload gets the server's reason.
+        // 不是该上传发起人的成员会看到服务端给出的原因。
+        const body = (await completeResponse.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(completeResponse.status === 403 && body?.error
+          ? body.error
+          : "Could not confirm the uploaded file.");
       }
 
       setUploadMessage("File uploaded successfully.");
@@ -192,18 +242,27 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
       try {
         const listResponse = await fetch(listUrl, { cache: "no-store" });
+        await throwIfProjectAccessLost(projectId, listResponse);
         if (!listResponse.ok) {
           throw new Error("Resource list refresh failed.");
         }
 
         const data: { resources: Resource[] } = await listResponse.json();
         setResources(data.resources);
-      } catch {
+      } catch (error) {
+        if (error instanceof ProjectAccessError) {
+          showAccessIssue(error.issue);
+          return;
+        }
         setUploadMessage(
           "File uploaded successfully. Refresh the page to update the resource list.",
         );
       }
     } catch (error) {
+      if (error instanceof ProjectAccessError) {
+        showAccessIssue(error.issue);
+        return;
+      }
       setUploadError(
         error instanceof Error ? error.message : "Unexpected upload error.",
       );
@@ -219,13 +278,18 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         `${base}/${encodeURIComponent(resourceId)}/download`,
       );
 
+      await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         throw new Error("Could not prepare the download.");
       }
 
       const data: { downloadUrl: string } = await response.json();
       window.location.assign(data.downloadUrl);
-    } catch {
+    } catch (error) {
+      if (error instanceof ProjectAccessError) {
+        showAccessIssue(error.issue);
+        return;
+      }
       window.alert("Download failed. Please try again.");
     }
   }
@@ -243,6 +307,9 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         { method: "DELETE" },
       );
 
+      // A member deleting someone else's file also gets 403; the membership check keeps the page.
+      // 成员删除他人文件时也会收到 403；成员资格复核会让页面保持可用。
+      await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         if (response.status === 403) {
           throw new Error("Only the uploader can delete this file.");
@@ -254,6 +321,10 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         current.filter((resource) => resource.id !== resourceId),
       );
     } catch (error) {
+      if (error instanceof ProjectAccessError) {
+        showAccessIssue(error.issue);
+        return;
+      }
       window.alert(
         error instanceof Error ? error.message : "Delete failed.",
       );
@@ -261,6 +332,23 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   }
 
   if (loading) return <p className="mt-8 text-slate-600">Loading resources...</p>;
+
+  if (accessIssue === "unauthorized") {
+    return (
+      <div role="alert" className="mt-8 text-red-700">
+        <p>You are not signed in. Sign in to manage this project&apos;s resources.</p>
+        <SignInLink className="mt-3" />
+      </div>
+    );
+  }
+
+  if (accessIssue === "forbidden") {
+    return (
+      <p role="alert" className="mt-8 text-red-700">
+        You are signed in, but your account does not have access to this project.
+      </p>
+    );
+  }
 
   if (error) {
     return (
