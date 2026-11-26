@@ -22,10 +22,9 @@ if (!process.argv.includes("--apply")) {
       try {
         await deleteStoredFile(`staging/${resource.objectKey}`);
         await deleteStoredFile(resource.objectKey);
-        await prisma.resource.deleteMany({
-          where: { id: resource.id, status: "DELETING" },
-        });
-        console.log(`Cleaned resource ${resource.id}`);
+        // Deliberately retain the tombstone. In-flight S3 copies may complete
+        // after a database timeout and after an earlier cleanup pass.
+        console.log(`Swept resource ${resource.id}; tombstone retained`);
       } catch (error) {
         failures++;
         console.error(`Could not clean resource ${resource.id}`, error);
