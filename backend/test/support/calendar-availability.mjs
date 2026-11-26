@@ -381,7 +381,7 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       destroy() { this.destroyed = true; this.emit("close"); },
     });
     const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
-    subscribeToCalendar({ headers: {} }, response);
+    subscribeToCalendar({ headers: {}, query: {} }, response);
     try {
       writable = false;
       publishMeetingChange(projectId);
@@ -404,11 +404,12 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.equal(frames.length, 4);
   });
 
-  await t.test("publishes committed availability changes with their week, and nothing for failed saves", async (live) => {
-    async function connect(projectId, user) {
+  await t.test("publishes committed availability changes to other tabs in the same project", async (live) => {
+    async function connect(projectId, user, clientId) {
       const controller = new AbortController();
       live.after(() => controller.abort());
-      const response = await fetch(`${origin}/api/projects/${projectId}/events`, {
+      const suffix = clientId ? `?clientId=${clientId}` : "";
+      const response = await fetch(`${origin}/api/projects/${projectId}/events${suffix}`, {
         headers: { Cookie: user.cookie },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
       });
@@ -434,10 +435,14 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     const slot = { startsAt: "2027-04-06T14:00:00.000Z", endsAt: "2027-04-06T15:00:00.000Z" };
     const availabilityChanged = `event: calendar.changed\ndata: {"change":"availability","weekStart":"${week}"}`;
     const silence = Symbol("no event");
-    const readGroupA = await connect(groupA, b);
+    const clientId = "a".repeat(32);
+    const readGroupA = await connect(groupA, b, clientId);
     const readGroupB = await connect(groupB, a);
+    const readSubmittingTab = await connect(groupA, a, clientId);
+    const readOtherTab = await connect(groupA, a, "b".repeat(32));
     const nextGroupA = readGroupA();
     const nextGroupB = readGroupB();
+    const nextSubmittingTab = readSubmittingTab();
 
     // Rejected saves publish nothing: bad input, a nonmember, an untrusted origin, and a rolled-back transaction.
     // 被拒绝的保存不发通知：输入无效、非成员、来源不受信任，以及事务回滚。
@@ -455,17 +460,25 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     }
     assert.equal(await Promise.race([nextGroupA, delay(150, silence)]), silence);
 
-    // A committed save reaches the same project's subscribers with its week, and no other project.
-    // 成功提交的保存带着周次通知同一项目的订阅者，不通知其他项目。
-    await save(groupA, a, [slot], week);
+    // A committed save notifies the same project's peers, including the same user's other tab.
+    // 成功保存后通知同一项目的其他窗口，包括提交者的另一个窗口。
+    await request(groupA, "/availability", a, 200, {
+      method: "PUT",
+      headers: { "content-type": "application/json", Origin: origin, "X-Calendar-Client-Id": clientId },
+      body: JSON.stringify({ weekStart: week, intervals: [slot] }),
+    });
     assert.equal(await nextGroupA, availabilityChanged);
+    assert.equal(await readOtherTab(), availabilityChanged);
     assert.deepEqual((await read(groupA, b, week)).availability, [{ userId: a.userId, ...slot }]);
-    assert.equal(await Promise.race([nextGroupB, delay(150, silence)]), silence);
+    await Promise.all([nextGroupB, nextSubmittingTab].map(async (frame) => {
+      assert.equal(await Promise.race([frame, delay(150, silence)]), silence);
+    }));
 
-    // Clearing a week is also a committed change.
-    // 清空某周也是一次已提交的变更。
+    // A client without an ID still notifies every tab when it clears the week.
+    // 没有窗口 ID 的客户端清空某周时，仍通知该项目的所有窗口。
     await save(groupA, a, [], week);
     assert.equal(await readGroupA(), availabilityChanged);
+    assert.equal(await nextSubmittingTab, availabilityChanged);
     assert.deepEqual((await read(groupA, b, week)).availability, []);
   });
 
@@ -485,7 +498,7 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     });
     const meeting = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
     const week = (weekStart) => `event: calendar.changed\ndata: {"change":"availability","weekStart":"${weekStart}"}\n\n`;
-    subscribeToCalendar({ headers: {} }, response);
+    subscribeToCalendar({ headers: {}, query: {} }, response);
     try {
       writable = false;
       publishAvailabilityChange(projectId, "2027-04-05");

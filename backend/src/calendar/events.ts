@@ -2,8 +2,15 @@ import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../auth.js";
 import { findProjectMembership, type ProjectHandler } from "../project-access.js";
 
-const subscriptions = new Map<string, Set<(frame: string) => void>>();
+type CalendarClient = { userId: string; clientId: string };
+type Notify = (frame: string, source?: CalendarClient) => void;
+
+const subscriptions = new Map<string, Set<Notify>>();
 const heartbeatMs = 20_000;
+
+export function parseCalendarClientId(value: unknown) {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value) ? value : undefined;
+}
 
 /**
  * Every change uses the calendar.changed event; data.change says what changed so clients can choose what to
@@ -15,9 +22,9 @@ const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n'
 const availabilityChanged = (weekStart: string) =>
   `event: calendar.changed\ndata: ${JSON.stringify({ change: "availability", weekStart })}\n\n`;
 
-function publish(projectId: string, frame: string) {
+function publish(projectId: string, frame: string, source?: CalendarClient) {
   for (const notify of subscriptions.get(projectId) ?? []) {
-    notify(frame);
+    notify(frame, source);
   }
 }
 
@@ -33,8 +40,8 @@ export function publishMeetingChange(projectId: string) {
  * Broadcast after a member's availability for one week commits. Callers publish only after a successful write.
  * 某位成员某一周的空闲时间提交到数据库后广播。调用方只在写入成功后发布。
  */
-export function publishAvailabilityChange(projectId: string, weekStart: string) {
-  publish(projectId, availabilityChanged(weekStart));
+export function publishAvailabilityChange(projectId: string, weekStart: string, source?: CalendarClient) {
+  publish(projectId, availabilityChanged(weekStart), source);
 }
 
 /**
@@ -44,7 +51,8 @@ export function publishAvailabilityChange(projectId: string, weekStart: string) 
 export const subscribeToCalendar: ProjectHandler = (request, response) => {
   if (response.destroyed) return;
   const { projectId, userId } = response.locals.projectAccess;
-  const subscribers = subscriptions.get(projectId) ?? new Set<(frame: string) => void>();
+  const clientId = parseCalendarClientId((request.query as { clientId?: unknown }).clientId);
+  const subscribers = subscriptions.get(projectId) ?? new Set<Notify>();
   let heartbeat: ReturnType<typeof setTimeout>;
   let closed = false;
   let waitingForDrain = false;
@@ -62,7 +70,10 @@ export const subscribeToCalendar: ProjectHandler = (request, response) => {
     }
   }
 
-  function notify(frame: string) {
+  function notify(frame: string, source?: CalendarClient) {
+    // The submitting tab uses the save response. Other tabs for the same user still need the event.
+    // 提交窗口使用保存响应。同一账号的其他窗口仍需要收到事件。
+    if (source?.userId === userId && source.clientId === clientId) return;
     if (waitingForDrain) {
       pending.add(frame);
       return;
