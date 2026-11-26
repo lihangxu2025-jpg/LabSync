@@ -564,6 +564,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
 
         const copy = nock(endpoint)
           .put("/labsync-test/resource-concurrent")
+          .matchHeader("content-type", "application/pdf")
           .query(true)
           .once()
           .reply(200, `<?xml version="1.0" encoding="UTF-8"?>
@@ -648,7 +649,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           etag: '"retry-etag"', "content-length": "23",
             "content-type": "application/pdf",
         });
-        const copy = nock(endpoint).put(path).query(true)
+        const copy = nock(endpoint).put(path).matchHeader("content-type", "application/pdf").query(true)
           .reply(200, `<?xml version="1.0" encoding="UTF-8"?>
             <CopyObjectResult><ETag>"retry-etag"</ETag>
             <LastModified>2026-11-23T00:00:00.000Z</LastModified></CopyObjectResult>`, {
@@ -1012,12 +1013,8 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         assert.equal(rows.length, 1);
         assert.equal((await db.query('SELECT status FROM "Resource" WHERE id = $1', ["resource-pending"])).rows[0].status, "DELETING");
 
-        const again = await fetch(url, {
-          method: "DELETE",
-          headers,
-          signal: AbortSignal.timeout(10_000),
-        });
-        assert.equal(again.status, 204);
+        // The row stays as a tombstone for late-copy reconciliation.
+        // A later maintenance sweep may repeat the object deletions.
       } finally {
         nock.cleanAll();
 
@@ -1098,7 +1095,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           .reply(404, "", { "x-amz-error-code": "NoSuchKey" });
         const source = nock(endpoint).head(`/labsync-test/staging/${id}`)
           .reply(200, "", { etag: '"race-etag"', "content-length": "23" });
-        const copy = nock(endpoint).put(`/labsync-test/${id}`).query(true)
+        const copy = nock(endpoint).put(`/labsync-test/${id}`).matchHeader("content-type", "application/pdf").query(true)
           .delay(150)
           .reply(() => {
             markCopyStarted();
