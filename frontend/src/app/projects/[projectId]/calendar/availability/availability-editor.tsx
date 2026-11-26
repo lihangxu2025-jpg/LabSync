@@ -1,13 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildTorontoWeekGrid, calendarCellMinutes as CELL_MINUTES, calendarCellsPerDay as CELLS_PER_DAY,
   calendarDaysPerWeek as DAYS_PER_WEEK, calendarTimeLabel as timeLabel, calendarTimeZone as TIME_ZONE,
-  currentTorontoMonday, formatMeetingRange, formatWeekRange, meetingTimeFromInstant, resolveTorontoMeetingTime,
+  currentTorontoMonday, formatMeetingRange, formatWeekRange, meetingTimeFromInstant, parseMonday, resolveTorontoMeetingTime,
   selectTorontoMeetingRange, shiftWeek, type CalendarGridRange, type TorontoGridCell, type TorontoMeetingTime,
 } from "@/lib/toronto-time";
+import SignInLink from "@/components/auth/SignInLink";
 import CalendarTimeline from "./calendar-timeline";
 
 const DURATIONS = [30, 60, 90] as const;
@@ -50,6 +52,19 @@ type Candidate = TimeRange & {
 };
 type CandidatesResponse = { inviteeIds: string[]; hasFullAttendance: boolean; candidates: Candidate[] };
 type SessionResponse = { user?: { id?: string } };
+type AccessIssue = "unauthorized" | "forbidden";
+
+/**
+ * A calendar load that failed because the session is missing (401) or lacks membership (403).
+ * 因缺少会话（401）或缺少项目成员资格（403）而失败的周历加载。
+ */
+class CalendarAccessError extends Error {
+  constructor(readonly issue: AccessIssue) {
+    super(issue === "unauthorized"
+      ? "You are not signed in. Sign in to view and edit this calendar."
+      : "You are signed in, but your account is not a member of this project.");
+  }
+}
 const emptyMeetingDraft: MeetingDraft = { startsAt: { input: "", iso: null }, endsAt: { input: "", iso: null } };
 
 function draftFromRange({ startsAt, endsAt }: TimeRange): MeetingDraft {
@@ -132,8 +147,26 @@ function DayAvailabilityForm({ cells, disabled, onApply }: {
   );
 }
 
+/**
+ * Change ?weekStart= in place. Pass null as in the Next.js docs so useSearchParams picks up the change.
+ * 原地修改 ?weekStart=。按 Next.js 文档传入 null，useSearchParams 才会同步这次变化。
+ */
+function replaceWeekInUrl(weekStart: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("weekStart", weekStart);
+  window.history.replaceState(null, "", url);
+}
+
 export default function AvailabilityEditor({ projectId }: { projectId: string }) {
-  const [weekStart, setWeekStart] = useState(currentTorontoMonday);
+  // The URL decides the week, as on the results page: week buttons, links within the project, and
+  // back/forward all change ?weekStart=, and the calendar follows without being remounted.
+  // A missing or invalid value shows the Toronto week current when the page opened.
+  // 与候选结果页一样由 URL 决定周次：周次按钮、项目内链接以及前进后退都会修改 ?weekStart=，周历随之更新而无需重新挂载。
+  // 缺少或无效时显示页面打开时的多伦多本周。
+  const searchParams = useSearchParams();
+  const urlWeekStart = parseMonday(searchParams.get("weekStart"));
+  const [defaultWeekStart] = useState(currentTorontoMonday);
+  const weekStart = urlWeekStart ?? defaultWeekStart;
   const [mode, setMode] = useState<CalendarMode>("availability");
   const [panel, setPanel] = useState<CalendarPanel | null>(null);
   const [previewCandidate, setPreviewCandidate] = useState<Candidate | null>(null);
@@ -157,6 +190,19 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [message, setMessage] = useState("");
+  const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
+  // Reset per-week UI during render when the URL moves to another week, so no frame shows the
+  // previous week's panel or messages with the new week's heading.
+  // URL 切换到另一周时在渲染阶段重置按周的界面状态，避免新周标题旁出现上一周的面板或提示。
+  const [shownWeekStart, setShownWeekStart] = useState(weekStart);
+  if (shownWeekStart !== weekStart) {
+    setShownWeekStart(weekStart);
+    setPanel(null);
+    setPreviewCandidate(null);
+    setMeetingSave({ state: "idle", message: "" });
+    setCancellationMessage("");
+    setLoadState("loading");
+  }
   const drag = useRef<CalendarDrag | null>(null);
   const panelHeading = useRef<HTMLHeadingElement>(null);
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
@@ -189,6 +235,18 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     if (panel) panelHeading.current?.focus({ preventScroll: true });
   }, [panel]);
 
+  // Write the default week into a URL that has none or an invalid one, so reloads and sign-in links keep it.
+  // URL 缺少周次或周次无效时写入默认周次，刷新页面或登录返回时仍是同一周。
+  useEffect(() => {
+    if (urlWeekStart === null) replaceWeekInUrl(weekStart);
+  }, [urlWeekStart, weekStart]);
+
+  // A drag in progress belongs to the week it started in.
+  // 进行中的拖选只属于开始时的那一周。
+  useEffect(() => {
+    drag.current = null;
+  }, [weekStart]);
+
   useEffect(() => {
     const dialog = cancellationDialog.current;
     if (cancellation && dialog && !dialog.open) dialog.showModal();
@@ -200,6 +258,34 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     if (sequence < meetingReads.current.applied) return;
     meetingReads.current.applied = sequence;
     setMeetingSlots(meetings);
+  }, []);
+
+  /**
+   * Leave the loaded calendar when the session or membership is gone: hide it, drop names and
+   * availability from the old session, and show the access message (with Sign in for 401).
+   * 会话或成员资格失效时退出已加载的周历：隐藏周历，清除旧会话的姓名和空闲数据，并显示访问提示（401 时提供 Sign in）。
+   */
+  const showAccessIssue = useCallback((issue: AccessIssue) => {
+    drag.current = null;
+    cancellationDialog.current?.close();
+    meetingReads.current.applied = ++meetingReads.current.started;
+    setCancellation(null);
+    setPanel(null);
+    setPreviewCandidate(null);
+    setCurrentUserId("");
+    setMembers([]);
+    setAvailability([]);
+    setMeetingSlots([]);
+    setSelected(new Set());
+    setCandidates([]);
+    setHasFullAttendance(false);
+    setCandidateState("idle");
+    setSaveState("idle");
+    setMeetingSave({ state: "idle", message: "" });
+    setCancellationMessage("");
+    setAccessIssue(issue);
+    setMessage(new CalendarAccessError(issue).message);
+    setLoadState("error");
   }, []);
 
   const loadCalendar = useCallback(async (
@@ -226,6 +312,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         }),
       ]);
       if (!sessionResponse.ok) throw new Error(responseMessage(sessionResponse.status, "Could not read your session."));
+      if (calendarResponse.status === 401) throw new CalendarAccessError("unauthorized");
+      if (calendarResponse.status === 403) throw new CalendarAccessError("forbidden");
       if (!calendarResponse.ok) {
         throw new Error(responseMessage(calendarResponse.status, "Could not load this week's calendar."));
       }
@@ -233,7 +321,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       const session = (await sessionResponse.json()) as SessionResponse | null;
       const calendar = (await calendarResponse.json()) as CalendarResponse;
       const userId = session?.user?.id;
-      if (!userId) throw new Error("Please sign in before editing availability.");
+      if (!userId) throw new CalendarAccessError("unauthorized");
       if (calendar.timeZone !== TIME_ZONE) throw new Error(`Unsupported calendar time zone: ${calendar.timeZone}`);
       if (!isCurrentView()) return false;
 
@@ -245,18 +333,25 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setSelected(cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === userId)));
       setVisibleMemberIds((current) => current === null ? rosterIds : current.filter((id) => rosterIds.includes(id)));
       setCalendarRevision((revision) => revision + 1);
+      setAccessIssue(null);
       setLoadState("ready");
       return true;
     } catch (error) {
       if (!isCurrentView()) return false;
+      if (error instanceof CalendarAccessError) {
+        showAccessIssue(error.issue);
+        if (afterSave) setMessage(`Availability was saved, but the calendar could not be refreshed. ${error.message}`);
+        return false;
+      }
       const detail = error instanceof Error ? error.message : "Could not load availability.";
       setCurrentUserId("");
+      setAccessIssue(null);
       setLoadState("error");
       if (afterSave) setSaveState("error");
       setMessage(afterSave ? `Availability was saved, but the calendar could not be refreshed. ${detail}` : detail);
       return false;
     }
-  }, [applyMeetingSlots, calendarPath, cells, projectId, weekStart]);
+  }, [applyMeetingSlots, calendarPath, cells, projectId, showAccessIssue, weekStart]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -271,9 +366,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       const response = await fetch(calendarWeekPath, { cache: "no-store", signal });
       if (!isCurrentView()) return false;
       if (response.status === 401 || response.status === 403) {
-        setCurrentUserId("");
-        setMessage(responseMessage(response.status, "Could not refresh meetings."));
-        setLoadState("error");
+        showAccessIssue(response.status === 401 ? "unauthorized" : "forbidden");
         return false;
       }
       if (!response.ok) return false;
@@ -284,7 +377,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     } catch {
       return false;
     }
-  }, [activeViewKey, applyMeetingSlots, calendarWeekPath]);
+  }, [activeViewKey, applyMeetingSlots, calendarWeekPath, showAccessIssue]);
 
   useEffect(() => {
     if (!currentUserId) return;
@@ -327,6 +420,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       cache: "no-store",
       signal: controller.signal,
     }).then(async (response) => {
+      // This read has no origin check, so 403 always means the membership is gone.
+      // 该读取接口不做来源校验，因此 403 只表示成员资格已失效。
+      if (response.status === 401) throw new CalendarAccessError("unauthorized");
+      if (response.status === 403) throw new CalendarAccessError("forbidden");
       const payload = (await response.json().catch(() => null)) as (CandidatesResponse & { error?: string }) | null;
       if (!response.ok) {
         throw new Error(responseMessage(response.status, payload?.error ?? "Could not load suggested times."));
@@ -339,13 +436,17 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setCandidateState("ready");
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
+      if (error instanceof CalendarAccessError) {
+        showAccessIssue(error.issue);
+        return;
+      }
       setCandidates([]);
       setHasFullAttendance(false);
       setCandidateState("error");
       setCandidateMessage(error instanceof Error ? error.message : "Could not load suggested times.");
     });
     return () => controller.abort();
-  }, [calendarPath, calendarRevision, duration, finderOpen, loadState, visibleMemberIds, weekStart]);
+  }, [calendarPath, calendarRevision, duration, finderOpen, loadState, showAccessIssue, visibleMemberIds, weekStart]);
 
   useEffect(() => {
     const stopDragging = () => { drag.current = null; };
@@ -393,12 +494,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   function changeWeek(nextWeek: string) {
     if (nextWeek === weekStart) return;
     drag.current = null;
-    setPanel(null);
-    setPreviewCandidate(null);
-    setMeetingSave({ state: "idle", message: "" });
-    setCancellationMessage("");
-    setLoadState("loading");
-    setWeekStart(nextWeek);
+    replaceWeekInUrl(nextWeek);
   }
 
   function updateMeetingDraft(nextDraft: MeetingDraft) {
@@ -516,6 +612,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ weekStart: savedWeek, intervals }),
       });
+      if (response.status === 401) throw new CalendarAccessError("unauthorized");
       const payload = (await response.json().catch(() => null)) as { error?: string } | null;
       if (!response.ok) {
         throw new Error(responseMessage(response.status, payload?.error ?? "Could not save availability."));
@@ -529,6 +626,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setMessage(savedMessage);
     } catch (error) {
       if (activeViewKeyRef.current !== saveViewKey) return;
+      if (error instanceof CalendarAccessError) {
+        showAccessIssue(error.issue);
+        return;
+      }
       setSaveState("error");
       setMessage(error instanceof Error ? error.message : "Could not save availability.");
     }
@@ -544,6 +645,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ startsAt: meetingDraft.startsAt.iso, endsAt: meetingDraft.endsAt.iso }),
       });
+      if (response.status === 401) throw new CalendarAccessError("unauthorized");
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error ?? "Could not save the proposed meeting.");
@@ -556,7 +658,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         : [...current, meeting].sort((left, right) => left.startsAt.localeCompare(right.startsAt)));
       setMeetingDrafts((current) => ({ ...current, [weekStart]: emptyMeetingDraft }));
     } catch (error) {
-      if (activeViewKeyRef.current === saveViewKey) {
+      if (activeViewKeyRef.current === saveViewKey && error instanceof CalendarAccessError) {
+        showAccessIssue(error.issue);
+      } else if (activeViewKeyRef.current === saveViewKey) {
         setMeetingSave({ state: "error", message: error instanceof Error ? error.message : "Could not save the proposed meeting." });
       }
       return;
@@ -588,6 +692,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
     try {
       const response = await fetch(`${calendarPath}/meetings/${encodeURIComponent(meeting.id)}`, { method: "DELETE" });
+      if (response.status === 401) throw new CalendarAccessError("unauthorized");
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error ?? "Could not cancel the proposed meeting.");
@@ -599,7 +704,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setCancellationMessage("Proposed meeting cancelled.");
       void refreshMeetingSlots();
     } catch (error) {
-      if (activeViewKeyRef.current === cancelViewKey) {
+      if (activeViewKeyRef.current === cancelViewKey && error instanceof CalendarAccessError) {
+        showAccessIssue(error.issue);
+      } else if (activeViewKeyRef.current === cancelViewKey) {
         setCancellation({
           meeting,
           pending: false,
@@ -635,7 +742,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           closePanel();
         }
       }}>
-      <header className="mb-3 flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1">
+      <Link href="/" className="text-sm text-slate-600 hover:underline">Back to home</Link>
+      <header className="mb-3 mt-2 flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Weekly calendar</h1>
         <p className="text-xs text-slate-600 sm:text-sm">
           {TIME_ZONE}
@@ -700,8 +808,13 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         {loadState === "error" && (
           <div className="m-3 rounded-lg bg-red-50 p-4 text-red-800" role="alert">
             <p>{message}</p>
-            <button type="button" className="mt-2 text-sm font-medium underline"
-              onClick={() => void loadCalendar(undefined, weekStart)}>Try again</button>
+            {/* After signing in, the page reloads this calendar for the same project.
+                登录后回到同一项目的周历。 */}
+            {accessIssue === "unauthorized" && <SignInLink className="mt-3" />}
+            {accessIssue === null && (
+              <button type="button" className="mt-2 text-sm font-medium underline"
+                onClick={() => void loadCalendar(undefined, weekStart)}>Try again</button>
+            )}
           </div>
         )}
 

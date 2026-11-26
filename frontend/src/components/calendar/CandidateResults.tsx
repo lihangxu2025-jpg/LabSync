@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import SignInLink from "@/components/auth/SignInLink";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { groupCandidateMembers, type AttendanceGroup, type MemberStatus } from "@/lib/candidate-attendance";
@@ -280,13 +281,20 @@ function Results({ noneSelected, current, onRetry }: {
   if (!current) return <p className="mt-3 text-slate-600">Loading suggested times…</p>;
   if (current.status === "unauthorized") {
     return (
-      <p role="alert" className="mt-3 text-red-700">
-        You are not signed in. Sign in to LabSync, then reload this page.
-      </p>
+      <div role="alert" className="mt-3 text-red-700">
+        <p>You are not signed in. Sign in to see suggested times for this week.</p>
+        {/* Returns here with the same project, week, and filters after signing in.
+            登录后回到同一项目、同一周和相同筛选条件。 */}
+        <SignInLink className="mt-3" />
+      </div>
     );
   }
   if (current.status === "forbidden") {
-    return <p role="alert" className="mt-3 text-red-700">You do not have access to this project.</p>;
+    return (
+      <p role="alert" className="mt-3 text-red-700">
+        You are signed in, but your account does not have access to this project.
+      </p>
+    );
   }
   if (current.status === "error") {
     return (

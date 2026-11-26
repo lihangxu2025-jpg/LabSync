@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import SignInLink from "@/components/auth/SignInLink";
 
 type Experiment = {
   id: string;
@@ -17,6 +18,18 @@ type Resource = {
   sizeBytes: string | null;
 };
 
+/**
+ * Thrown when a project API reports that the session is gone (401) during a later action.
+ * Operation-level 403s, such as deleting another person's file, keep their own messages.
+ * 后续操作中项目接口报告会话已失效（401）时抛出。
+ * 操作级 403（例如删除他人上传的文件）继续使用各自的提示。
+ */
+class SessionExpiredError extends Error {}
+
+function throwIfSignedOut(response: Response) {
+  if (response.status === 401) throw new SessionExpiredError("A valid session is required.");
+}
+
 type ResourceManagerProps = {
   projectId: string;
 };
@@ -26,6 +39,9 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [resources, setResources] = useState<Resource[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // 401 and 403 get their own messages; other failures keep the generic one.
+  // 401 和 403 使用各自的提示，其他失败沿用通用提示。
+  const [accessIssue, setAccessIssue] = useState<"unauthorized" | "forbidden" | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [creating, setCreating] = useState(false);
@@ -40,12 +56,24 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [uploadMessage, setUploadMessage] = useState("");
   const [createError, setCreateError] = useState("");
 
+  /**
+   * Switch to the signed-out view and drop project data loaded under the old session.
+   * 切换到未登录视图，并清除旧会话下加载的项目数据。
+   */
+  function showSignedOut() {
+    setExperiments([]);
+    setResources([]);
+    setUploadMessage("");
+    setAccessIssue("unauthorized");
+  }
+
   useEffect(() => {
     const controller = new AbortController();
 
     async function loadData() {
       setLoading(true);
       setError("");
+      setAccessIssue(null);
 
       try {
         const base = `/api/projects/${encodeURIComponent(projectId)}`;
@@ -64,6 +92,17 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
           ),
         ]);
 
+        const statuses = [experimentsResponse.status, resourcesResponse.status];
+        if (statuses.includes(401) || statuses.includes(403)) {
+          if (!controller.signal.aborted) {
+            // Drop data from an earlier session so it is not shown without access.
+            // 清除之前会话加载的数据，失去权限后不再显示。
+            setExperiments([]);
+            setResources([]);
+            setAccessIssue(statuses.includes(401) ? "unauthorized" : "forbidden");
+          }
+          return;
+        }
         if (!experimentsResponse.ok || !resourcesResponse.ok) {
           throw new Error("Failed to load project data.");
         }
@@ -111,6 +150,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         },
       );
 
+      throwIfSignedOut(response);
       if (!response.ok) {
         throw new Error("Failed to create experiment.");
       }
@@ -119,7 +159,11 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       setExperiments((current) => [data.experiment, ...current]);
       setName("");
       setDescription("");
-    } catch {
+    } catch (error) {
+      if (error instanceof SessionExpiredError) {
+        showSignedOut();
+        return;
+      }
       setCreateError("Could not create experiment. Please try again.");
     } finally {
       setCreating(false);
@@ -153,6 +197,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         }),
       });
 
+      throwIfSignedOut(initResponse);
       if (!initResponse.ok) {
         throw new Error("Could not initialize the upload.");
       }
@@ -177,6 +222,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         { method: "POST" },
       );
 
+      throwIfSignedOut(completeResponse);
       if (!completeResponse.ok) {
         throw new Error("Could not confirm the uploaded file.");
       }
@@ -192,18 +238,27 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
       try {
         const listResponse = await fetch(listUrl, { cache: "no-store" });
+        throwIfSignedOut(listResponse);
         if (!listResponse.ok) {
           throw new Error("Resource list refresh failed.");
         }
 
         const data: { resources: Resource[] } = await listResponse.json();
         setResources(data.resources);
-      } catch {
+      } catch (error) {
+        if (error instanceof SessionExpiredError) {
+          showSignedOut();
+          return;
+        }
         setUploadMessage(
           "File uploaded successfully. Refresh the page to update the resource list.",
         );
       }
     } catch (error) {
+      if (error instanceof SessionExpiredError) {
+        showSignedOut();
+        return;
+      }
       setUploadError(
         error instanceof Error ? error.message : "Unexpected upload error.",
       );
@@ -219,13 +274,18 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         `${base}/${encodeURIComponent(resourceId)}/download`,
       );
 
+      throwIfSignedOut(response);
       if (!response.ok) {
         throw new Error("Could not prepare the download.");
       }
 
       const data: { downloadUrl: string } = await response.json();
       window.location.assign(data.downloadUrl);
-    } catch {
+    } catch (error) {
+      if (error instanceof SessionExpiredError) {
+        showSignedOut();
+        return;
+      }
       window.alert("Download failed. Please try again.");
     }
   }
@@ -243,6 +303,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         { method: "DELETE" },
       );
 
+      throwIfSignedOut(response);
       if (!response.ok) {
         if (response.status === 403) {
           throw new Error("Only the uploader can delete this file.");
@@ -254,6 +315,10 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         current.filter((resource) => resource.id !== resourceId),
       );
     } catch (error) {
+      if (error instanceof SessionExpiredError) {
+        showSignedOut();
+        return;
+      }
       window.alert(
         error instanceof Error ? error.message : "Delete failed.",
       );
@@ -261,6 +326,23 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   }
 
   if (loading) return <p className="mt-8 text-slate-600">Loading resources...</p>;
+
+  if (accessIssue === "unauthorized") {
+    return (
+      <div role="alert" className="mt-8 text-red-700">
+        <p>You are not signed in. Sign in to manage this project&apos;s resources.</p>
+        <SignInLink className="mt-3" />
+      </div>
+    );
+  }
+
+  if (accessIssue === "forbidden") {
+    return (
+      <p role="alert" className="mt-8 text-red-700">
+        You are signed in, but your account does not have access to this project.
+      </p>
+    );
+  }
 
   if (error) {
     return (
