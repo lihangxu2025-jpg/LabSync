@@ -4,6 +4,7 @@ import {
   S3Client,
   GetBucketLifecycleConfigurationCommand,
   PutBucketLifecycleConfigurationCommand,
+  GetBucketVersioningCommand,
 } from "@aws-sdk/client-s3";
 
 config({ path: fileURLToPath(new URL("../.env", import.meta.url)) });
@@ -27,6 +28,11 @@ if (!process.argv.includes("--apply")) {
   });
   const id = "labsync-expire-staging";
   try {
+    const versioning = await client.send(new GetBucketVersioningCommand({ Bucket: bucket }));
+    if (versioning.Status !== undefined) {
+      throw new Error(`Bucket versioning is ${versioning.Status}; use a new bucket where versioning has never been enabled. Suspended versioning still retains old object versions.`);
+    }
+
     let existing = [];
     try {
       const current = await client.send(new GetBucketLifecycleConfigurationCommand({ Bucket: bucket }));
