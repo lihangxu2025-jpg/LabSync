@@ -5,20 +5,77 @@ import { rankMeetingCandidates, type CandidateQuery } from "./candidates.js";
 import { computeOverlapSegments } from "./overlap.js";
 import { CalendarInputError, calendarTimeZone, type CalendarWeek, type TimeInterval } from "./time.js";
 
+const meetingSlotSelect = {
+  id: true,
+  createdBy: true,
+  startsAt: true,
+  endsAt: true,
+  creator: { select: { name: true } },
+} satisfies Prisma.MeetingSlotSelect;
+
+function meetingSlotResponse({ creator, ...meeting }: Prisma.MeetingSlotGetPayload<{ select: typeof meetingSlotSelect }>) {
+  return { ...meeting, createdByName: creator.name };
+}
+
+/**
+ * Keep the membership in place until the write commits, or report that it has already been removed.
+ * 保存期间锁定成员关系，若成员已被移除则返回失败。
+ */
+async function lockProjectMembership(tx: Prisma.TransactionClient, projectId: string, userId: string) {
+  const [member] = await tx.$queryRaw<{ userId: string }[]>`
+    SELECT "userId" FROM "ProjectMember"
+    WHERE "projectId" = ${projectId} AND "userId" = ${userId}
+    FOR KEY SHARE
+  `;
+  return Boolean(member);
+}
+
+/**
+ * Save one proposed meeting in the submitter's project.
+ * 在提交者所在的项目中保存一条拟议会议。
+ */
+export function createMeetingSlot(projectId: string, userId: string, interval: TimeInterval) {
+  return prisma.$transaction(async (tx) => {
+    if (!(await lockProjectMembership(tx, projectId, userId))) return null;
+
+    const meeting = await tx.meetingSlot.create({
+      data: { projectId, createdBy: userId, startsAt: interval.startsAt, endsAt: interval.endsAt },
+      select: meetingSlotSelect,
+    });
+    return meetingSlotResponse(meeting);
+  }, { isolationLevel: "ReadCommitted" });
+}
+
+/**
+ * Record the first cancellation requested by the proposer while they are a project member.
+ * 仅当提出者仍是项目成员时，记录其首次取消请求。
+ */
+export function cancelMeetingSlot(projectId: string, userId: string, meetingId: string) {
+  return prisma.$transaction(async (tx) => {
+    if (!(await lockProjectMembership(tx, projectId, userId))) return "forbidden";
+
+    const { count } = await tx.meetingSlot.updateMany({
+      where: { id: meetingId, projectId, createdBy: userId, cancelledAt: null },
+      data: { cancelledAt: new Date() },
+    });
+    if (count) return "cancelled";
+
+    const meeting = await tx.meetingSlot.findUnique({
+      where: { id: meetingId, projectId },
+      select: { createdBy: true },
+    });
+    if (!meeting) return "not-found";
+    return meeting.createdBy === userId ? "already-cancelled" : "forbidden";
+  }, { isolationLevel: "ReadCommitted" });
+}
+
 /**
  * Replace one member's weekly availability in a single database transaction.
  * 在同一个数据库事务中替换某位成员的整周空闲区间。
  */
 export function replaceAvailability(projectId: string, userId: string, week: CalendarWeek, intervals: TimeInterval[]) {
   return prisma.$transaction(async (tx) => {
-    // Hold the membership in place until the write commits. A concurrent removal wins if it already committed.
-    // 保存期间锁定成员关系。若成员已被移除，则按最新的成员状态拒绝写入。
-    const [member] = await tx.$queryRaw<{ userId: string }[]>`
-      SELECT "userId" FROM "ProjectMember"
-      WHERE "projectId" = ${projectId} AND "userId" = ${userId}
-      FOR KEY SHARE
-    `;
-    if (!member) return null;
+    if (!(await lockProjectMembership(tx, projectId, userId))) return null;
 
     // PostgreSQL locks the same submission row on conflict, including concurrent first submissions.
     // 发生唯一键冲突时由 PostgreSQL 锁住同一条提交记录，包括并发首次提交的情况。
@@ -88,12 +145,12 @@ export async function readCalendar(projectId: string, userId: string, week: Cale
     const snapshot = await readWeekSnapshot(tx, projectId, userId, week);
     if (!snapshot) return null;
 
-    // Use half-open overlap and return the original meeting times for display.
-    // 按左闭右开的边界查找相交会议，并返回其原始起止时间供前端显示。
+    // Use half-open overlap to find active meetings and return their original times.
+    // 按左闭右开的边界查找相交且有效的会议，并返回其原始起止时间。
     const meetings = await tx.meetingSlot.findMany({
-      where: { projectId, startsAt: { lt: week.endsAt }, endsAt: { gt: week.startsAt } },
+      where: { projectId, cancelledAt: null, startsAt: { lt: week.endsAt }, endsAt: { gt: week.startsAt } },
       orderBy: [{ startsAt: "asc" }, { id: "asc" }],
-      select: { id: true, createdBy: true, startsAt: true, endsAt: true, creator: { select: { name: true } } },
+      select: meetingSlotSelect,
     });
     return {
       projectId,
@@ -101,7 +158,7 @@ export async function readCalendar(projectId: string, userId: string, week: Cale
       timeZone: calendarTimeZone,
       members: snapshot.members,
       availability: snapshot.availability,
-      meetingSlots: meetings.map(({ creator, ...meeting }) => ({ ...meeting, createdByName: creator.name })),
+      meetingSlots: meetings.map(meetingSlotResponse),
     };
   }, { isolationLevel: "RepeatableRead" });
 

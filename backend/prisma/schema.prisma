@@ -156,16 +156,17 @@ model AvailabilityInterval {
 /// Proposed time on the project's shared calendar, with its submitter recorded.
 /// 小组共享周历上的拟议会议时段，同时记录提交者。
 model MeetingSlot {
-  id        String   @id @default(cuid())
-  projectId String
-  createdBy String
-  startsAt  DateTime @db.Timestamptz(3)
-  endsAt    DateTime @db.Timestamptz(3)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id          String    @id @default(cuid())
+  projectId   String
+  createdBy   String
+  startsAt    DateTime  @db.Timestamptz(3)
+  endsAt      DateTime  @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  cancelledAt DateTime? @db.Timestamptz(3)
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   /// Deleting a membership leaves the proposed slot and its author intact.
   /// 删除项目成员关系时，保留拟议会议和提交者记录。
-  creator   User     @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+  creator     User      @relation(fields: [createdBy], references: [id], onDelete: Restrict)
 
   @@index([projectId, startsAt])
   @@index([createdBy])

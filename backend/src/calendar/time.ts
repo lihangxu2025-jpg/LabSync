@@ -95,6 +95,26 @@ function isHalfHourAligned(instant: Date): boolean {
 }
 
 /**
+ * Parse a single half-hour-aligned interval, optionally bounded by a calendar week.
+ * 校验一段对齐半小时的区间，可选按指定周次限制其范围。
+ */
+export function parseTimeInterval(value: unknown, week?: CalendarWeek): TimeInterval {
+  if (!value || typeof value !== "object" || !("startsAt" in value) || !("endsAt" in value)) {
+    throw new CalendarInputError("Each interval must contain startsAt and endsAt.");
+  }
+  const startsAt = parseInstant(value.startsAt);
+  const endsAt = parseInstant(value.endsAt);
+  if (startsAt >= endsAt) throw new CalendarInputError("Each interval must end after it starts.");
+  if (week && (startsAt < week.startsAt || endsAt > week.endsAt)) {
+    throw new CalendarInputError("Each interval must fit within the requested week.");
+  }
+  if (!isHalfHourAligned(startsAt) || !isHalfHourAligned(endsAt)) {
+    throw new CalendarInputError("Interval start and end times must align to a half hour in America/Toronto.");
+  }
+  return { startsAt, endsAt };
+}
+
+/**
  * Validate the weekly payload and combine duplicate, overlapping, or adjacent intervals.
  * 校验一周的提交内容，并合并重复、重叠或相邻的区间。
  */
@@ -104,21 +124,7 @@ export function parseAvailability(body: unknown): { week: CalendarWeek; interval
     throw new CalendarInputError("Provide weekStart and an intervals array.");
   }
   const week = parseCalendarWeek(body.weekStart);
-  const intervals = body.intervals.map((entry: unknown) => {
-    if (!entry || typeof entry !== "object" || !("startsAt" in entry) || !("endsAt" in entry)) {
-      throw new CalendarInputError("Each interval must contain startsAt and endsAt.");
-    }
-    const startsAt = parseInstant(entry.startsAt);
-    const endsAt = parseInstant(entry.endsAt);
-    if (startsAt >= endsAt) throw new CalendarInputError("Each interval must end after it starts.");
-    if (startsAt < week.startsAt || endsAt > week.endsAt) {
-      throw new CalendarInputError("Each interval must fit within the requested week.");
-    }
-    if (!isHalfHourAligned(startsAt) || !isHalfHourAligned(endsAt)) {
-      throw new CalendarInputError("Interval start and end times must align to a half hour in America/Toronto.");
-    }
-    return { startsAt, endsAt };
-  });
+  const intervals = body.intervals.map((entry: unknown) => parseTimeInterval(entry, week));
 
   // A sorted pass can extend the last merged interval or append a new one.
   // 排序后逐段检查，延长最后一段合并区间或新增区间。

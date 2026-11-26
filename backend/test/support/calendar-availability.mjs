@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { tsImport } from "tsx/esm/api";
 
@@ -12,8 +14,8 @@ const evening = { startsAt: "2026-11-24T23:00:00.000Z", endsAt: "2026-11-25T00:0
 const { groupCandidateMembers } = await tsImport("../../../frontend/src/lib/candidate-attendance.ts", import.meta.url);
 
 /**
- * Exercise both calendar endpoints through the real same-origin Next.js rewrite.
- * 通过实际的 Next.js 同源转发验证两个周历接口。
+ * Exercise calendar APIs through the real same-origin Next.js rewrite.
+ * 通过实际的 Next.js 同源转发验证周历接口。
  */
 export async function testCalendarAvailability(t, { db, origin, groupA, groupB, a, b, register }) {
   /**
@@ -30,6 +32,10 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     });
     assert.equal(response.status, status);
     assert.equal(response.headers.get("cache-control"), "no-store");
+    if (status === 204) {
+      assert.equal(await response.text(), "");
+      return;
+    }
     const result = await response.json();
     if (status >= 400) assert.equal(typeof result.error, "string");
     return result;
@@ -46,6 +52,17 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       body: JSON.stringify(payload),
     });
   const save = (projectId, user, intervals, week = weekStart) => write(projectId, user, { weekStart: week, intervals });
+  const propose = (projectId, user, interval, status = 201, requestOrigin = origin) =>
+    request(projectId, "/meetings", user, status, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(requestOrigin ? { Origin: requestOrigin } : {}) },
+      body: JSON.stringify(interval),
+    });
+  const cancel = (projectId, user, meetingId, status = 204, requestOrigin = origin) =>
+    request(projectId, `/meetings/${encodeURIComponent(meetingId)}`, user, status, {
+      method: "DELETE",
+      headers: requestOrigin ? { Origin: requestOrigin } : {},
+    });
 
   await t.test("stores each member's weekly availability and distinguishes empty from unsubmitted", async () => {
     const blank = await read(groupA, a);
@@ -163,7 +180,51 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.deepEqual((await read(groupB, a)).availability, [{ userId: a.userId, ...morning }]);
   });
 
-  await t.test("handles both Toronto clock changes and half-open meeting boundaries", async () => {
+  await t.test("saves and shares a proposed meeting before anyone submits availability", async () => {
+    const week = "2027-02-01";
+    const interval = { startsAt: "2027-02-02T15:30:00.000Z", endsAt: "2027-02-02T16:30:00.000Z" };
+    const otherGroup = await read(groupB, a, week);
+    const before = await read(groupA, b, week);
+    assert.equal(before.members.every(({ hasSubmitted }) => !hasSubmitted), true);
+    assert.deepEqual(before.meetingSlots, []);
+
+    const meeting = await propose(groupA, a, {
+      startsAt: "2027-02-02T10:30:00-05:00", endsAt: "2027-02-02T11:30:00-05:00",
+      projectId: groupB, createdBy: b.userId,
+    });
+    assert.ok(meeting.id);
+    assert.deepEqual(meeting, { id: meeting.id, createdBy: a.userId, createdByName: "A", ...interval });
+    assert.deepEqual((await read(groupA, b, week)).meetingSlots, [meeting]);
+    assert.deepEqual((await read(groupB, a, week)).meetingSlots, otherGroup.meetingSlots);
+
+    await save(groupA, b, [interval], week);
+    const after = await read(groupA, a, week);
+    assert.equal(after.members.find(({ userId }) => userId === b.userId).hasSubmitted, true);
+    assert.deepEqual(after.availability, [{ userId: b.userId, ...interval }]);
+    assert.deepEqual(after.meetingSlots, [meeting]);
+  });
+
+  await t.test("rejects unauthorized or invalid meeting writes without adding records", async () => {
+    const before = await read(groupA, a);
+    await propose(groupA, undefined, morning, 401);
+    await propose(groupB, b, morning, 403);
+    await propose(groupA, a, morning, 403, "https://untrusted.example");
+    await propose(groupA, a, morning, 403, null);
+
+    for (const payload of [
+      {},
+      { startsAt: morning.startsAt },
+      { ...morning, startsAt: morning.endsAt },
+      { ...morning, startsAt: afternoon.startsAt },
+      { ...morning, startsAt: "2026-11-24T15:00:00" },
+      { ...morning, startsAt: "2026-11-31T15:00:00Z" },
+      { ...morning, startsAt: "2026-11-24T15:15:00Z" },
+      { ...morning, endsAt: "2026-11-24T16:00:00.001Z" },
+    ]) await propose(groupA, a, payload, 400);
+    assert.deepEqual((await read(groupA, a)).meetingSlots, before.meetingSlots);
+  });
+
+  await t.test("handles both Toronto clock changes when reading and saving availability", async () => {
     // A spring week is 167 hours and a fall week is 169 hours in UTC.
     // 夏令时开始的一周对应 167 个 UTC 小时，结束的一周对应 169 小时。
     const spring = "2026-03-02";
@@ -179,20 +240,148 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       await write(groupA, a, { weekStart: week, intervals: [{ startsAt, endsAt: pastBoundary }] }, 400);
       assert.deepEqual((await read(groupA, a, week)).availability, [{ userId: a.userId, ...interval }]);
     }
+  });
 
-    // Seed meetings directly so the GET can be checked before the meeting write API is added.
-    // 在会议写接口接入前，直接准备会议测试数据以验证读取。
-    await db.query(`INSERT INTO "MeetingSlot" (id, "projectId", "createdBy", "startsAt", "endsAt") VALUES
-      ('spring-before', $1, $3, '2026-03-02T04:00:00Z', $4),
-      ('spring-crossing', $1, $3, '2026-03-09T03:30:00Z', '2026-03-09T04:30:00Z'),
-      ('spring-next', $1, $3, $5, '2026-03-09T05:00:00Z'),
-      ('spring-other-group', $2, $3, '2026-03-05T12:00:00Z', '2026-03-05T13:00:00Z')`,
-    [groupA, groupB, a.userId, springStart, springEnd]);
-    assert.deepEqual((await read(groupA, b, spring)).meetingSlots, [{
-      id: "spring-crossing", createdBy: a.userId, createdByName: "A",
-      startsAt: "2026-03-09T03:30:00.000Z", endsAt: "2026-03-09T04:30:00.000Z",
-    }]);
-    assert.deepEqual((await read(groupA, b, "2026-03-09")).meetingSlots.map(({ id }) => id), ["spring-crossing", "spring-next"]);
+  await t.test("reads the same proposed meeting across weeks with half-open boundaries", async () => {
+    const boundary = "2027-02-15T05:00:00.000Z";
+    const startsAt = "2027-02-15T04:30:00.000Z";
+    const endsAt = "2027-02-15T05:30:00.000Z";
+    const before = await propose(groupA, a, { startsAt, endsAt: boundary });
+    const crossing = await propose(groupA, a, { startsAt: "2027-02-15T04:00:00.000Z", endsAt });
+    const after = await propose(groupA, a, { startsAt: boundary, endsAt });
+    assert.deepEqual((await read(groupA, b, "2027-02-08")).meetingSlots, [crossing, before]);
+    assert.deepEqual((await read(groupA, b, "2027-02-15")).meetingSlots, [crossing, after]);
+  });
+
+  await t.test("only the proposer can cancel a meeting, and the cancellation hides it across weeks", async () => {
+    const interval = { startsAt: "2027-03-01T04:30:00.000Z", endsAt: "2027-03-01T05:30:00.000Z" };
+    const meeting = await propose(groupA, a, interval);
+
+    await cancel(groupA, undefined, meeting.id, 401);
+    await cancel(groupA, b, meeting.id, 403);
+    await cancel(groupB, b, meeting.id, 403);
+    await cancel(groupB, a, meeting.id, 404);
+    await cancel(groupA, a, "missing-meeting", 404);
+    await cancel(groupA, a, meeting.id, 403, "https://untrusted.example");
+    await cancel(groupA, a, meeting.id, 403, null);
+    assert.deepEqual((await read(groupA, b, "2027-02-22")).meetingSlots, [meeting]);
+    assert.deepEqual((await read(groupA, b, "2027-03-01")).meetingSlots, [meeting]);
+
+    await cancel(groupA, a, meeting.id);
+    assert.deepEqual((await read(groupA, b, "2027-02-22")).meetingSlots, []);
+    assert.deepEqual((await read(groupA, b, "2027-03-01")).meetingSlots, []);
+
+    const savedMeeting = async () => {
+      const { rows: [record] } = await db.query(
+        'SELECT "createdBy", "startsAt", "endsAt", "cancelledAt" FROM "MeetingSlot" WHERE id = $1',
+        [meeting.id],
+      );
+      return record;
+    };
+    const cancelled = await savedMeeting();
+    assert.equal(cancelled.createdBy, a.userId);
+    assert.equal(cancelled.startsAt.toISOString(), interval.startsAt);
+    assert.equal(cancelled.endsAt.toISOString(), interval.endsAt);
+    assert.ok(cancelled.cancelledAt instanceof Date);
+    await cancel(groupA, a, meeting.id);
+    assert.deepEqual(await savedMeeting(), cancelled);
+  });
+
+  await t.test("publishes committed meeting changes to members of the same project over SSE", async (live) => {
+    const requestEvents = (projectId, user, signal = AbortSignal.timeout(10_000)) =>
+      fetch(`${origin}/api/projects/${projectId}/events`, {
+        headers: user ? { Cookie: user.cookie } : {},
+        signal,
+      });
+    assert.equal((await requestEvents(groupA)).status, 401);
+    assert.equal((await requestEvents(groupB, b)).status, 403);
+
+    async function connect(projectId, user) {
+      const controller = new AbortController();
+      live.after(() => controller.abort());
+      const response = await requestEvents(projectId, user, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type"), /^text\/event-stream/);
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      async function readFrame() {
+        while (!buffer.includes("\n\n")) {
+          const { value, done } = await reader.read();
+          assert.equal(done, false, "the event stream should remain open");
+          buffer += value;
+        }
+        const end = buffer.indexOf("\n\n");
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        return frame;
+      }
+      assert.equal(await readFrame(), ": connected");
+      return readFrame;
+    }
+
+    const readGroupA = await connect(groupA, b);
+    const readGroupB = await connect(groupB, a);
+    const silence = Symbol("no event");
+    const week = "2027-03-01";
+    const interval = { startsAt: "2027-03-02T15:00:00.000Z", endsAt: "2027-03-02T16:00:00.000Z" };
+    await propose(groupA, a, { ...interval, endsAt: interval.startsAt }, 400);
+    const nextGroupA = readGroupA();
+    assert.equal(await Promise.race([nextGroupA, delay(120, silence)]), silence);
+
+    const meeting = await propose(groupA, a, interval);
+    const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}';
+    assert.equal(await nextGroupA, meetingChanged);
+    assert.deepEqual((await read(groupA, b, week)).meetingSlots, [meeting]);
+
+    await cancel(groupA, b, meeting.id, 403);
+    const nextCancellation = readGroupA();
+    assert.equal(await Promise.race([nextCancellation, delay(120, silence)]), silence);
+    await Promise.all([cancel(groupA, a, meeting.id), cancel(groupA, a, meeting.id)]);
+    assert.equal(await nextCancellation, meetingChanged);
+    assert.deepEqual((await read(groupA, b, week)).meetingSlots, []);
+    const noMoreEvents = await Promise.all([
+      Promise.race([readGroupA(), delay(120, silence)]),
+      Promise.race([readGroupB(), delay(120, silence)]),
+    ]);
+    assert.deepEqual(noMoreEvents, [silence, silence]);
+  });
+
+  await t.test("an SSE subscriber waits for drain and coalesces meeting updates", async () => {
+    const { publishMeetingChange, subscribeToCalendar } = await import("../../dist/calendar/events.js");
+    const projectId = "sse-backpressure-test";
+    const frames = [];
+    let writable = true;
+    const response = Object.assign(new EventEmitter(), {
+      locals: { projectAccess: { projectId, userId: a.userId } },
+      destroyed: false,
+      writableEnded: false,
+      set() {},
+      flushHeaders() {},
+      write(frame) { frames.push(frame); return writable; },
+      destroy() { this.destroyed = true; this.emit("close"); },
+    });
+    const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
+    subscribeToCalendar({ headers: {} }, response);
+    try {
+      writable = false;
+      publishMeetingChange(projectId);
+      publishMeetingChange(projectId);
+      publishMeetingChange(projectId);
+      assert.equal(response.destroyed, false);
+      assert.deepEqual(frames, [": connected\n\n", meetingChanged]);
+
+      writable = true;
+      response.emit("drain");
+      response.emit("drain");
+      assert.deepEqual(frames, [": connected\n\n", meetingChanged, meetingChanged]);
+      publishMeetingChange(projectId);
+      assert.equal(frames.length, 4);
+    } finally {
+      response.emit("close");
+    }
+    assert.equal(response.listenerCount("drain"), 0);
+    publishMeetingChange(projectId);
+    assert.equal(frames.length, 4);
   });
 
   await t.test("serializes first submissions and replacements while preserving different members' writes", async () => {

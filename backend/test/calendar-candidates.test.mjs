@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { tsImport } from "tsx/esm/api";
 import {
   attendanceFromSegments, evaluateAttendance, parseCandidateQuery, rankMeetingCandidates,
 } from "../dist/calendar/candidates.js";
@@ -17,6 +18,45 @@ const rank = (intervals, inviteeIds, durationMinutes, rangeStart = 0, rangeEnd =
 const attend = (intervals, inviteeIds, start, end) =>
   attendanceFromSegments(computeOverlapSegments(intervals), inviteeIds, time(start), time(end));
 const halfHour = 30 * 60 * 1000;
+
+const {
+  buildTorontoWeekGrid, calendarCellsPerDay, meetingTimeFromInstant,
+  resolveTorontoMeetingTime, selectTorontoMeetingRange, torontoInstants,
+} = await tsImport("../../frontend/src/lib/toronto-time.ts", import.meta.url);
+
+test("Toronto meeting input preserves nonexistent wall times and distinguishes repeated candidates", () => {
+  assert.deepEqual(resolveTorontoMeetingTime("2027-03-14T02:30"), { input: "2027-03-14T02:30", iso: null });
+  assert.equal(resolveTorontoMeetingTime("2027-03-14T03:00").iso, "2027-03-14T07:00:00.000Z");
+  const repeated = "2027-11-07T01:30";
+  const first = "2027-11-07T05:30:00.000Z";
+  const second = "2027-11-07T06:30:00.000Z";
+  assert.deepEqual(torontoInstants(repeated), [Date.parse(first), Date.parse(second)]);
+  assert.deepEqual(resolveTorontoMeetingTime(repeated), { input: repeated, iso: first, zone: "EDT" });
+  assert.deepEqual(meetingTimeFromInstant(second), { input: repeated, iso: second, zone: "EST" });
+});
+
+test("Toronto grid displays real half-hours and refuses drags over clock-change slots", () => {
+  const sunday = 6 * calendarCellsPerDay;
+  const spring = buildTorontoWeekGrid("2027-03-08").cells;
+  assert.equal(spring.length, 336);
+  assert.equal(spring.flatMap(({ ranges }) => ranges).length, 334);
+  assert.deepEqual(spring[sunday + 4], { ranges: [], editable: null });
+  assert.deepEqual(spring[sunday + 3], {
+    ranges: [{ start: Date.parse("2027-03-14T06:30Z"), end: Date.parse("2027-03-14T07:00Z") }],
+    editable: null,
+  });
+  assert.equal(selectTorontoMeetingRange(spring, sunday + 2, sunday + 6), null);
+  assert.equal(selectTorontoMeetingRange(spring, sunday + 6, sunday + 2), null);
+  assert.deepEqual(selectTorontoMeetingRange(spring, sunday + 6, sunday + 7), {
+    startsAt: "2027-03-14T07:00:00.000Z", endsAt: "2027-03-14T08:00:00.000Z",
+  });
+  const fall = buildTorontoWeekGrid("2027-11-01").cells;
+  assert.equal(fall.flatMap(({ ranges }) => ranges).length, 338);
+  assert.equal(fall[sunday + 3].editable, null);
+  assert.deepEqual(fall[sunday + 3].ranges.map(({ start }) => new Date(start).toISOString()),
+    ["2027-11-07T05:30:00.000Z", "2027-11-07T06:30:00.000Z"]);
+  assert.equal(selectTorontoMeetingRange(fall, sunday + 2, sunday + 4), null);
+});
 
 /**
  * Independent reference that never builds segments or merges intervals: a member can attend when every
