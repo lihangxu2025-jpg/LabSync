@@ -570,7 +570,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const detailsHref = `/projects/${encodeURIComponent(projectId)}/calendar/results?${detailsQuery}`;
 
   return (
-    <main className="mx-auto max-w-[1600px] px-4 py-8 sm:px-6">
+    <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-sm font-medium text-blue-700">LabSync calendar</p>
@@ -676,7 +676,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         )}
 
         {loadState === "ready" && (
-          <div className="mt-5 grid items-start gap-5 xl:grid-cols-[280px_minmax(0,1fr)]">
+          <div className="mt-5 grid items-start gap-5 xl:grid-cols-[300px_minmax(0,1fr)]">
             <aside className="space-y-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
               <section aria-labelledby="proposals-heading">
                 <h2 id="proposals-heading" className="font-semibold">Proposed meetings</h2>
@@ -811,11 +811,36 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
             </aside>
 
             <div className="min-w-0">
-              <div className="overflow-x-auto rounded-lg border border-slate-200">
-                <div className="grid min-w-[760px] grid-cols-[72px_repeat(7,minmax(96px,1fr))] select-none">
-                  <div className="sticky left-0 z-20 border-b border-r border-slate-200 bg-slate-50" />
+              {mode === "availability" && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">{selected.size} half-hour blocks selected</p>
+                    <p className="text-xs text-slate-600">Drag across adjacent slots to create one continuous availability block.</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button type="button" className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"
+                      disabled={saving || selected.size === 0}
+                      onClick={() => { setSelected(new Set()); setSaveState("idle"); setMessage(""); }}>
+                      Clear all
+                    </button>
+                    <button type="button" className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={saving} onClick={() => void saveAvailability()}>
+                      {saveState === "saving" ? "Saving…" : "Save availability"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {mode === "availability" && message && (
+                <p className={`mb-3 rounded-md p-3 text-sm ${saveState === "error" ? "bg-red-50 text-red-800" : "bg-green-50 text-green-800"}`}
+                  role={saveState === "error" ? "alert" : "status"}>{message}</p>
+              )}
+
+              <div className="max-h-[72vh] overflow-auto rounded-lg border border-slate-200">
+                <div className="grid min-w-[720px] grid-cols-[64px_repeat(7,minmax(92px,1fr))] select-none">
+                  <div className="sticky left-0 top-0 z-30 border-b border-r border-slate-200 bg-slate-50" />
                   {dates.map((date, index) => (
-                    <div key={date} className="border-b border-r border-slate-200 bg-slate-50 px-2 py-3 text-center text-sm font-semibold last:border-r-0">
+                    <div key={date} className="sticky top-0 z-20 border-b border-r border-slate-200 bg-slate-50 px-2 py-3 text-center text-sm font-semibold last:border-r-0">
                       {dateHeading(date, index)}
                     </div>
                   ))}
@@ -830,6 +855,15 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                         const { ranges, editable } = cells[index];
                         const active = editable !== null && selected.has(editable.start);
                         const savedReadOnly = ranges.some((range) => range !== editable && selected.has(range.start));
+                        const ownSelected = active || savedReadOnly;
+                        const selectedAbove = cell > 0
+                          && cells[index - 1].ranges.some((range) => selected.has(range.start));
+                        const selectedBelow = cell < CELLS_PER_DAY - 1
+                          && cells[index + 1].ranges.some((range) => selected.has(range.start));
+                        const selectionShape = ownSelected
+                          ? `${selectedAbove ? "" : "rounded-t-sm"} ${selectedBelow ? "" : "rounded-b-sm"}`
+                          : "";
+                        const cellBorders = ownSelected && selectedBelow ? "border-r" : "border-b border-r";
                         const draftCell = mode === "meeting" && validMeetingRange
                           && ranges.some(({ start, end }) => draftStart < end && draftEnd > start);
                         const proposed = meetingsByCell.get(index) ?? [];
@@ -857,9 +891,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                             : candidate
                               ? "bg-amber-100 hover:bg-amber-200"
                               : editable ? "bg-white hover:bg-blue-50" : "bg-slate-100";
-                        const ring = candidate?.fullAttendance
-                          ? "ring-1 ring-inset ring-emerald-400"
-                          : candidate ? "ring-1 ring-inset ring-amber-400" : "";
+                        const ring = ownSelected
+                          ? ""
+                          : candidate?.fullAttendance
+                            ? "ring-1 ring-inset ring-emerald-400"
+                            : candidate ? "ring-1 ring-inset ring-amber-400" : "";
 
                         return (
                           <button key={`${date}-${cell}`} type="button"
@@ -867,7 +903,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                             aria-disabled={!editable || undefined} tabIndex={editable ? undefined : -1}
                             title={clockChangeLabel.trim() || undefined}
                             aria-pressed={mode === "meeting" ? draftCell : active} disabled={saving}
-                            className={`relative h-7 border-b border-r border-slate-200 last:border-r-0 focus:z-10 focus:outline-none focus:ring-2 focus:ring-blue-600 ${tone} ${ring}`}
+                            className={`relative h-7 ${cellBorders} border-slate-200 last:border-r-0 focus:z-10 focus:outline-none focus:ring-2 focus:ring-blue-600 ${tone} ${ring} ${selectionShape}`}
                             onPointerDown={(event) => {
                               if (event.button !== 0) return;
                               event.preventDefault();
@@ -912,30 +948,6 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                 </div>
               </div>
 
-              {mode === "availability" && (
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <p className="font-medium">{selected.size} half-hour blocks selected</p>
-                    <p className="text-sm text-slate-600">Saving an empty grid records that you have no availability this week.</p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <button type="button" className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"
-                      disabled={saving || selected.size === 0}
-                      onClick={() => { setSelected(new Set()); setSaveState("idle"); setMessage(""); }}>
-                      Clear all
-                    </button>
-                    <button type="button" className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={saving} onClick={() => void saveAvailability()}>
-                      {saveState === "saving" ? "Saving…" : "Save availability"}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {mode === "availability" && message && (
-                <p className={`mt-4 rounded-md p-3 text-sm ${saveState === "error" ? "bg-red-50 text-red-800" : "bg-green-50 text-green-800"}`}
-                  role={saveState === "error" ? "alert" : "status"}>{message}</p>
-              )}
             </div>
           </div>
         )}
