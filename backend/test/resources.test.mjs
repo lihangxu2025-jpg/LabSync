@@ -418,7 +418,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           .reply(404, "", { "x-amz-error-code": "NoSuchKey" });
 
         const mock = nock(endpoint)
-          .head("/labsync-test/resource-pending/pending")
+          .head("/labsync-test/staging/resource-pending")
           .reply(404, "", {
             "x-amz-error-code": "NoSuchKey",
           });
@@ -476,7 +476,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           });
 
         const head = nock(endpoint)
-          .head("/labsync-test/resource-pending/pending")
+          .head("/labsync-test/staging/resource-pending")
           .reply(200, "", {
             etag: '"test-etag"',
             "content-length": "23",
@@ -553,7 +553,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           });
 
         const head = nock(endpoint)
-          .head("/labsync-test/resource-concurrent/pending")
+          .head("/labsync-test/staging/resource-concurrent")
           .once()
           .reply(200, "", {
             etag: '"concurrent-etag"',
@@ -758,6 +758,10 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           S3_SECRET_ACCESS_KEY: "test-secret",
         });
 
+        const staged = nock(endpoint)
+          .delete("/labsync-test/staging/resource-a")
+          .query(true)
+          .reply(204);
         const mock = nock(endpoint)
           .delete("/labsync-test/resource-a")
           .query(true)
@@ -777,6 +781,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         );
 
         assert.equal(response.status, 503);
+        assert.ok(staged.isDone());
         assert.ok(mock.isDone());
 
         const { rows } = await db.query(
@@ -872,6 +877,10 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           S3_SECRET_ACCESS_KEY: "test-secret",
         });
 
+        const staged = nock(endpoint)
+          .delete("/labsync-test/staging/resource-pending")
+          .query(true)
+          .reply(204);
         const mock = nock(endpoint)
           .delete("/labsync-test/resource-pending")
           .query(true)
@@ -888,6 +897,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
 
         assert.equal(response.status, 204);
         assert.equal(await response.text(), "");
+        assert.ok(staged.isDone());
         assert.ok(mock.isDone());
 
         const { rows } = await db.query(
