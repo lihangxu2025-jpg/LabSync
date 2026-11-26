@@ -186,8 +186,8 @@ export const completeResourceUpload: ResourceHandler = async (request, response)
       if (resource.uploadedBy !== userId) {
         return { status: 403, error: "Only the uploader can complete this upload." };
       }
-      if (resource.status === "AVAILABLE") {
-        return { status: 409, error: "Resource is already available." };
+      if (resource.status !== "PENDING") {
+        return { status: 409, error: "Resource cannot be confirmed in its current state." };
       }
 
       const { copyStoredFile } = await import("./storage.js");
@@ -296,13 +296,13 @@ export const deleteResource: ResourceHandler = async (request, response) => {
   }
 
   try {
-    // The same row lock is held by upload confirmation. A DELETE cannot race
-    // with publication, and no published file can be left behind after 204.
+    // Commit a deletion intent before touching storage. PostgreSQL row updates
+    // serialize with the FOR UPDATE lock in upload confirmation.
     const result = await prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<
-        { id: string; uploadedBy: string; objectKey: string }[]
+        { id: string; uploadedBy: string; objectKey: string; status: string }[]
       >`
-        SELECT "id", "uploadedBy", "objectKey"
+        SELECT "id", "uploadedBy", "objectKey", "status"
         FROM "Resource"
         WHERE "id" = ${resourceId} AND "projectId" = ${projectId}
         FOR UPDATE
@@ -313,17 +313,28 @@ export const deleteResource: ResourceHandler = async (request, response) => {
         return { status: 403, error: "Only the uploader can delete this resource." };
       }
 
-      const { deleteStoredFile } = await import("./storage.js");
-      await deleteStoredFile(`staging/${resource.objectKey}`);
-      await deleteStoredFile(resource.objectKey);
-      await tx.resource.delete({ where: { id: resourceId } });
-      return { status: 204 };
-    }, { timeout: 15000, isolationLevel: "ReadCommitted" });
+      if (resource.status !== "DELETING") {
+        await tx.resource.update({
+          where: { id: resourceId },
+          data: { status: "DELETING" },
+        });
+      }
+      return { status: 204, objectKey: resource.objectKey };
+    });
 
-    if (result.status !== 204) {
+    if (!result.objectKey) {
       response.status(result.status).json({ error: result.error });
       return;
     }
+
+    // A failed S3 operation or database delete leaves a DELETING row.
+    // Retrying DELETE resumes cleanup without exposing missing files to readers.
+    const { deleteStoredFile } = await import("./storage.js");
+    await deleteStoredFile(`staging/${result.objectKey}`);
+    await deleteStoredFile(result.objectKey);
+    await prisma.resource.deleteMany({
+      where: { id: resourceId, projectId, uploadedBy: userId, status: "DELETING" },
+    });
     response.status(204).end();
   } catch (error) {
     if (
