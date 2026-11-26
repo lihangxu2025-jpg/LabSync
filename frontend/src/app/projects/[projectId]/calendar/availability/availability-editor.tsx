@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useSelectedLayoutSegments } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   buildTorontoWeekGrid, calendarCellMinutes as CELL_MINUTES, calendarCellsPerDay as CELLS_PER_DAY,
@@ -83,6 +83,18 @@ class CalendarAccessError extends Error {
 function accessIssueOf(error: unknown): AccessIssue | null {
   return error instanceof CalendarAccessError || error instanceof ProjectAccessError ? error.issue : null;
 }
+
+async function readCalendarUser(signal: AbortSignal) {
+  const response = await fetch("/api/auth/get-session", { cache: "no-store", signal });
+  if (response.status === 401 || response.status === 403) {
+    throw new CalendarAccessError(response.status === 401 ? "unauthorized" : "forbidden");
+  }
+  if (!response.ok) throw new Error(responseMessage(response.status, "Could not read your session."));
+  const session = (await response.json()) as SessionResponse | null;
+  if (!session?.user?.id) throw new CalendarAccessError("unauthorized");
+  return session.user.id;
+}
+
 const emptyMeetingDraft: MeetingDraft = { startsAt: { input: "", iso: null }, endsAt: { input: "", iso: null } };
 
 function draftFromRange({ startsAt, endsAt }: TimeRange): MeetingDraft {
@@ -196,22 +208,29 @@ function DayAvailabilityForm({ cells, disabled, onApply }: {
  * Change ?weekStart= in place. Pass null as in the Next.js docs so useSearchParams picks up the change.
  * 原地修改 ?weekStart=。按 Next.js 文档传入 null，useSearchParams 才会同步这次变化。
  */
-function replaceWeekInUrl(weekStart: string) {
+function replaceWeekInUrl(projectId: string, weekStart: string) {
   const url = new URL(window.location.href);
+  if (url.pathname !== `/projects/${encodeURIComponent(projectId)}/calendar/availability`) return;
   url.searchParams.set("weekStart", weekStart);
   window.history.replaceState(null, "", url);
 }
 
-export default function AvailabilityEditor({ projectId }: { projectId: string }) {
-  // The URL decides the week, as on the results page: week buttons, links within the project, and
-  // back/forward all change ?weekStart=, and the calendar follows without being remounted.
-  // A missing or invalid value shows the Toronto week current when the page opened.
-  // 与候选结果页一样由 URL 决定周次：周次按钮、项目内链接以及前进后退都会修改 ?weekStart=，周历随之更新而无需重新挂载。
-  // 缺少或无效时显示页面打开时的多伦多本周。
+export default function ProjectCalendar({ projectId }: { projectId: string }) {
+  const [section, page] = useSelectedLayoutSegments();
+  const visible = section === "calendar" && page === "availability";
+  const [visited, setVisited] = useState(visible);
+  if (visible && !visited) setVisited(true);
+
+  return visible || visited ? <AvailabilityEditor projectId={projectId} visible={visible} /> : null;
+}
+
+function AvailabilityEditor({ projectId, visible }: { projectId: string; visible: boolean }) {
   const searchParams = useSearchParams();
-  const urlWeekStart = parseMonday(searchParams.get("weekStart"));
-  const [defaultWeekStart] = useState(currentTorontoMonday);
-  const weekStart = urlWeekStart ?? defaultWeekStart;
+  // Explicit calendar links choose their week. A return through the Calendar tab restores the last week.
+  // 周历链接指定的周次优先，从 Calendar 标签返回则恢复上次的周次。
+  const urlWeekStart = visible ? parseMonday(searchParams.get("weekStart")) : null;
+  const [shownWeekStart, setShownWeekStart] = useState(() => urlWeekStart ?? currentTorontoMonday());
+  const weekStart = urlWeekStart ?? shownWeekStart;
   const [mode, setMode] = useState<CalendarMode>("availability");
   const [showFullDay, setShowFullDay] = useState(false);
   // The side panel shows Find time whenever no other view is open.
@@ -223,6 +242,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [availability, setAvailability] = useState<CalendarInterval[]>([]);
   const [meetingSlots, setMeetingSlots] = useState<MeetingSlot[]>([]);
   const [calendarRefresh, setCalendarRefresh] = useState(0);
+  const [checkingSession, setCheckingSession] = useState(false);
   const [availabilitySaveEvents] = useState(() => new AvailabilitySaveEvents());
   const [meetingDrafts, setMeetingDrafts] = useState<Record<string, MeetingDraft>>({});
   const [meetingSave, setMeetingSave] = useState<{ state: SaveState; message: string }>({ state: "idle", message: "" });
@@ -245,16 +265,17 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   // Reset per-week UI during render when the URL moves to another week, so no frame shows the
   // previous week's panel or messages with the new week's heading.
   // URL 切换到另一周时在渲染阶段重置按周的界面状态，避免新周标题旁出现上一周的面板或提示。
-  const [shownWeekStart, setShownWeekStart] = useState(weekStart);
   if (shownWeekStart !== weekStart) {
     setShownWeekStart(weekStart);
     setPanel(null);
     setPreviewRange(null);
     setMeetingSave({ state: "idle", message: "" });
+    setCancellation(null);
     setCancellationMessage("");
     setCandidateResultsHeight(0);
     setLoadState("loading");
   }
+  const wasVisible = useRef(visible);
   const drag = useRef<CalendarDrag | null>(null);
   const panelContent = useRef<HTMLElement>(null);
   const panelScrollPositions = useRef(new Map<string, number>());
@@ -283,6 +304,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const activeViewKey = `${projectId}|${weekStart}`;
   const activeViewKeyRef = useRef(activeViewKey);
   activeViewKeyRef.current = activeViewKey;
+  const loadedUserId = useRef("");
   const weekStartRef = useRef(weekStart);
   weekStartRef.current = weekStart;
   const visibleMemberIdsRef = useRef(visibleMemberIds);
@@ -326,16 +348,32 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     : null, [previewRange, visibleMemberIds, availability]);
 
   useLayoutEffect(() => {
+    if (wasVisible.current === visible) return;
+    wasVisible.current = visible;
+    if (visible) {
+      if (loadState === "ready") setCalendarRefresh((revision) => revision + 1);
+      if (loadState === "error") setLoadState("loading");
+    } else {
+      // Recheck the session before submitting a retained draft on the next visit.
+      // 下次返回时先复核会话，再允许提交保留的草稿。
+      setCheckingSession(true);
+      drag.current = null;
+      setCancellation((current) => current?.pending ? current : null);
+    }
+  }, [loadState, visible]);
+
+  useLayoutEffect(() => {
+    if (!visible) return;
     if (panelScrollWeek.current !== weekStart) {
       panelScrollPositions.current.clear();
       panelScrollWeek.current = weekStart;
     }
     if (panelContent.current) panelContent.current.scrollTop = panelScrollPositions.current.get(panelScrollKey) ?? 0;
-  }, [loadState, panelScrollKey, weekStart]);
+  }, [loadState, panelScrollKey, visible, weekStart]);
 
   useLayoutEffect(() => {
     const section = candidateResultsSection.current;
-    if (!section || !finderOpen || !candidateResultsCurrent) return;
+    if (!visible || !section || !finderOpen || !candidateResultsCurrent) return;
     // Retain the result area's height while different filters are loading.
     // 请求不同筛选条件时保留候选结果区的高度，避免滚动位置被截断。
     const rememberHeight = () => setCandidateResultsHeight(section.offsetHeight);
@@ -343,7 +381,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     const observer = new ResizeObserver(rememberHeight);
     observer.observe(section);
     return () => observer.disconnect();
-  }, [finderOpen, candidateResultsCurrent]);
+  }, [finderOpen, candidateResultsCurrent, visible]);
 
   useEffect(() => {
     if (panel) panelHeading.current?.focus({ preventScroll: true });
@@ -355,11 +393,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     return () => window.clearTimeout(timer);
   }, [savingDraft]);
 
-  // Write the default week into a URL that has none or an invalid one, so reloads and sign-in links keep it.
-  // URL 缺少周次或周次无效时写入默认周次，刷新页面或登录返回时仍是同一周。
+  // Keep the displayed week in the URL so reloads and sign-in links return to it.
+  // 把当前周次写入 URL，刷新页面或登录返回时仍是同一周。
   useEffect(() => {
-    if (urlWeekStart === null) replaceWeekInUrl(weekStart);
-  }, [urlWeekStart, weekStart]);
+    if (visible && urlWeekStart === null) replaceWeekInUrl(projectId, weekStart);
+  }, [projectId, urlWeekStart, visible, weekStart]);
 
   // A drag in progress belongs to the week it started in.
   // 进行中的拖选只属于开始时的那一周。
@@ -367,10 +405,12 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     drag.current = null;
   }, [weekStart]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = cancellationDialog.current;
-    if (cancellation && dialog && !dialog.open) dialog.showModal();
-  }, [cancellation]);
+    if (!dialog) return;
+    if (visible && cancellation && !dialog.open) dialog.showModal();
+    if ((!visible || !cancellation) && dialog.open) dialog.close();
+  }, [cancellation, visible]);
 
   /**
    * Apply the shared parts of a week read: meetings, roster with reply status, and everyone's saved availability.
@@ -398,22 +438,18 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     return true;
   }, []);
 
-  /**
-   * Leave the loaded calendar when the session or membership is gone: hide it, drop names and
-   * availability from the old session, and show the access message (with Sign in for 401).
-   * 会话或成员资格失效时退出已加载的周历：隐藏周历，清除旧会话的姓名和空闲数据，并显示访问提示（401 时提供 Sign in）。
-   */
-  const showAccessIssue = useCallback((issue: AccessIssue) => {
+  const clearCalendarSession = useCallback(() => {
     drag.current = null;
     cancellationDialog.current?.close();
-    const sequence = ++calendarReads.current.started;
-    calendarReads.current.applied = sequence;
-    calendarReads.current.latestLoad = sequence;
+    panelScrollPositions.current.clear();
     setCancellation(null);
     setPanel(null);
     setPreviewRange(null);
-    setCurrentUserId("");
+    setMode("availability");
+    setShowFullDay(false);
+    setDuration(60);
     setMembers([]);
+    setVisibleMemberIds(null);
     setAvailability([]);
     setMeetingSlots([]);
     setSelected(new Set());
@@ -423,41 +459,55 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     setCandidates([]);
     setHasFullAttendance(false);
     setCandidateState("idle");
+    setCandidateMessage("");
     setSaveState("idle");
+    setMeetingDrafts({});
     setMeetingSave({ state: "idle", message: "" });
     setCancellationMessage("");
+  }, []);
+
+  const discardCalendarSession = useCallback(() => {
+    const sequence = ++calendarReads.current.started;
+    calendarReads.current.applied = sequence;
+    calendarReads.current.latestLoad = sequence;
+    clearCalendarSession();
+    loadedUserId.current = "";
+    setCurrentUserId("");
+  }, [clearCalendarSession]);
+
+  const showAccessIssue = useCallback((issue: AccessIssue) => {
+    discardCalendarSession();
+    setCheckingSession(false);
     setAccessIssue(issue);
     setMessage(new CalendarAccessError(issue).message);
     setLoadState("error");
-  }, []);
+  }, [discardCalendarSession]);
 
-  const loadCalendar = useCallback(async (signal?: AbortSignal) => {
+  const loadCalendar = useCallback(async (signal: AbortSignal) => {
     const sequence = ++calendarReads.current.started;
     calendarReads.current.latestLoad = sequence;
-    const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === activeViewKey;
-    setLoadState("loading");
+    const isCurrentView = () => !signal.aborted && activeViewKeyRef.current === activeViewKey;
     setSaveState("idle");
     setMessage("");
     try {
-      const [sessionResponse, calendarResponse] = await Promise.all([
-        fetch("/api/auth/get-session", { cache: "no-store", signal }),
+      const [userId, calendarResponse] = await Promise.all([
+        readCalendarUser(signal),
         fetch(calendarWeekPath, { cache: "no-store", signal }),
       ]);
-      if (!sessionResponse.ok) throw new Error(responseMessage(sessionResponse.status, "Could not read your session."));
       if (calendarResponse.status === 401) throw new CalendarAccessError("unauthorized");
       if (calendarResponse.status === 403) throw new CalendarAccessError("forbidden");
       if (!calendarResponse.ok) {
         throw new Error(responseMessage(calendarResponse.status, "Could not load this week's calendar."));
       }
 
-      const session = (await sessionResponse.json()) as SessionResponse | null;
       const calendar = (await calendarResponse.json()) as CalendarResponse;
-      const userId = session?.user?.id;
-      if (!userId) throw new CalendarAccessError("unauthorized");
       if (calendar.timeZone !== TIME_ZONE) throw new Error(`Unsupported calendar time zone: ${calendar.timeZone}`);
       if (!isCurrentView()) return;
 
+      if (loadedUserId.current && loadedUserId.current !== userId) clearCalendarSession();
+      loadedUserId.current = userId;
       setCurrentUserId(userId);
+      setCheckingSession(false);
       // A full load (opening a week or retrying) resets the grid to what is saved.
       // If a newer live read already applied, keep its shared data and its copy of this user's saved cells.
       // 完整加载（打开某周或重试）会把网格重置为已保存的内容。
@@ -480,13 +530,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setLoadState("error");
       setMessage(detail);
     }
-  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, showAccessIssue]);
+  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, clearCalendarSession, showAccessIssue]);
 
   useEffect(() => {
+    if (!visible || loadState !== "loading") return;
     const controller = new AbortController();
     void loadCalendar(controller.signal);
     return () => controller.abort();
-  }, [loadCalendar]);
+  }, [loadCalendar, loadState, visible]);
 
   /**
    * Reread the current week after a live change, a reconnect, or this user's meeting write.
@@ -507,6 +558,16 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       if (!result.ok) return false;
       const calendar = result.payload;
       if (calendar.timeZone !== TIME_ZONE) return false;
+      if (checkingSession) {
+        const userId = await readCalendarUser(signal);
+        if (!isCurrentView()) return false;
+        if (currentUserId !== userId) {
+          discardCalendarSession();
+          setLoadState("loading");
+          return false;
+        }
+        setCheckingSession(false);
+      }
       if (!applySharedWeek(sequence, calendar)) return true;
       const previousSaved = ownSavedCells.current;
       const saved = cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === currentUserId));
@@ -517,13 +578,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       // 与已保存内容不同的选择是草稿，不清除也不自动提交。
       setSelected((current) => sameCells(current, previousSaved) ? new Set(saved) : current);
       return true;
-    } catch {
+    } catch (error) {
+      if (isCurrentView() && error instanceof CalendarAccessError) showAccessIssue(error.issue);
       return false;
     }
-  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, currentUserId, showAccessIssue]);
+  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, checkingSession, currentUserId, discardCalendarSession, showAccessIssue]);
 
   useEffect(() => {
-    if (!currentUserId) return;
+    if (!visible || !currentUserId) return;
     const clientId = calendarClientId.current ??= createCalendarEventId();
     const stream = new EventSource(`${projectPath}/events?clientId=${clientId}`);
     const requestRefresh = () => setCalendarRefresh((current) => current + 1);
@@ -545,10 +607,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       stream.close();
       window.removeEventListener("online", requestRefresh);
     };
-  }, [availabilitySaveEvents, currentUserId, projectPath]);
+  }, [availabilitySaveEvents, currentUserId, projectPath, visible]);
 
   useEffect(() => {
-    if (loadState !== "ready" || savingDraft || calendarRefresh === completedCalendarRefresh.current) return;
+    if (!visible || loadState !== "ready" || savingDraft || calendarRefresh === completedCalendarRefresh.current) return;
     const controller = new AbortController();
     // Defer peer updates during a save and retry any read interrupted by that save.
     // 保存期间暂缓其他窗口的更新，保存结束后补读被打断的请求。
@@ -556,7 +618,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       if (refreshed && !controller.signal.aborted) completedCalendarRefresh.current = calendarRefresh;
     });
     return () => controller.abort();
-  }, [loadState, savingDraft, calendarRefresh, refreshCalendar]);
+  }, [loadState, savingDraft, calendarRefresh, refreshCalendar, visible]);
 
   useEffect(() => {
     if (loadState !== "ready" || visibleMemberIds === null) {
@@ -565,7 +627,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     }
     // Reopening Find time keeps the results for matching filters while the API is checked again.
     // 重新打开 Find time 时，保留与当前筛选匹配的结果，并在后台重新读取。
-    if (!finderOpen) return;
+    if (!visible || !finderOpen || checkingSession) return;
     if (visibleMemberIds.length === 0) {
       candidateQueryLoaded.current = null;
       setCandidateState("idle");
@@ -632,9 +694,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       else showCandidateError(message);
     });
     return () => controller.abort();
-  }, [calendarPath, calendarRevision, candidateQuery, finderOpen, loadState, showAccessIssue, visibleMemberIds]);
+  }, [calendarPath, calendarRevision, candidateQuery, checkingSession, finderOpen, loadState, showAccessIssue, visible, visibleMemberIds]);
 
   useEffect(() => {
+    if (!visible) return;
     const stopDragging = () => { drag.current = null; };
     window.addEventListener("pointerup", stopDragging);
     window.addEventListener("pointercancel", stopDragging);
@@ -642,7 +705,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       window.removeEventListener("pointerup", stopDragging);
       window.removeEventListener("pointercancel", stopDragging);
     };
-  }, []);
+  }, [visible]);
 
   const otherAvailabilityByCell = useMemo(() => {
     const result = new Map<number, CalendarMember[]>();
@@ -696,7 +759,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   function changeWeek(nextWeek: string) {
     if (nextWeek === weekStart) return;
     drag.current = null;
-    replaceWeekInUrl(nextWeek);
+    replaceWeekInUrl(projectId, nextWeek);
   }
 
   function updateMeetingDraft(nextDraft: MeetingDraft) {
@@ -808,8 +871,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     updateVisibleMembers(ids.includes(userId) ? ids.filter((id) => id !== userId) : [...ids, userId]);
   }
 
+  function canWriteCalendar() {
+    if (!checkingSession) return true;
+    setCalendarRefresh((revision) => revision + 1);
+    return false;
+  }
+
   async function saveAvailability() {
-    if (saving || !currentUserId) return;
+    if (saving || !currentUserId || !canWriteCalendar()) return;
     const savedView = { key: activeViewKey, load: calendarReads.current.latestLoad };
     const saveAction = (outcome: "saved" | "failed") => availabilitySaveAction(savedView, {
       key: activeViewKeyRef.current, load: calendarReads.current.latestLoad,
@@ -878,7 +947,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }
 
   async function saveMeeting() {
-    if (saving || meetingSaveInFlight.current || !validMeetingRange) return;
+    if (saving || meetingSaveInFlight.current || !validMeetingRange || !canWriteCalendar()) return;
     meetingSaveInFlight.current = true;
     const saveLoad = calendarReads.current.latestLoad;
     const isCurrentSave = () => activeViewKeyRef.current === activeViewKey && calendarReads.current.latestLoad === saveLoad;
@@ -933,9 +1002,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }
 
   async function cancelMeeting() {
-    if (saving || !cancellation) return;
+    if (saving || !cancellation || !canWriteCalendar()) return;
     const { meeting } = cancellation;
-    const cancelViewKey = activeViewKey;
+    const cancelLoad = calendarReads.current.latestLoad;
+    const isCurrentCancellation = () => activeViewKeyRef.current === activeViewKey && calendarReads.current.latestLoad === cancelLoad;
     setCancellation({ meeting, pending: true });
 
     try {
@@ -947,7 +1017,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error ?? "Could not cancel the proposed meeting.");
       }
-      if (activeViewKeyRef.current !== cancelViewKey) return;
+      if (!isCurrentCancellation()) return;
       calendarReads.current.applied = ++calendarReads.current.started;
       setMeetingSlots((current) => current.filter(({ id }) => id !== meeting.id));
       dismissCancellation();
@@ -957,10 +1027,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setCancellationMessage("Proposed meeting cancelled.");
       setCalendarRefresh((revision) => revision + 1);
     } catch (error) {
+      if (!isCurrentCancellation()) return;
       const issue = accessIssueOf(error);
-      if (activeViewKeyRef.current === cancelViewKey && issue) {
+      if (issue) {
         showAccessIssue(issue);
-      } else if (activeViewKeyRef.current === cancelViewKey) {
+      } else {
         setCancellation({
           meeting,
           pending: false,
@@ -1013,7 +1084,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   return (
     <>
-      <main className="mx-auto flex max-w-[1600px] flex-col px-3 py-3 sm:px-7 min-[1180px]:[@media(min-height:32rem)]:project-viewport"
+      <main hidden={!visible} className="mx-auto flex max-w-[1600px] flex-col px-3 py-3 sm:px-7 min-[1180px]:[@media(min-height:32rem)]:project-viewport"
         onKeyDown={(event) => {
           if (event.key === "Escape" && panel && !cancellationDialog.current?.open) {
             event.preventDefault();
@@ -1089,7 +1160,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                 {accessIssue === "unauthorized" && <SignInLink className="mt-3" />}
                 {accessIssue === null && (
                   <button type="button" className="mt-2 text-sm font-medium underline"
-                    onClick={() => void loadCalendar()}>Try again</button>
+                    onClick={() => setLoadState("loading")}>Try again</button>
                 )}
               </div>
             )}
@@ -1161,7 +1232,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           setMessage("");
                         }}>Clear all</button>
                       <button type="button" className={primaryButton} disabled={savingMeeting}
-                        aria-disabled={savingAvailability || undefined} onClick={() => void saveAvailability()}>
+                        aria-disabled={savingAvailability || checkingSession || undefined} onClick={() => void saveAvailability()}>
                         Save availability
                       </button>
                     </div>
@@ -1193,7 +1264,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           onChange={(event) => editMeetingTime("endsAt", event.currentTarget.value)} />
                       </label>
                       <button type="submit" className={`${primaryButton}${validMeetingRange ? "" : " opacity-50"}`}
-                        disabled={cancellingMeeting} aria-disabled={saving || !validMeetingRange || undefined}
+                        disabled={cancellingMeeting} aria-disabled={saving || checkingSession || !validMeetingRange || undefined}
                         onClick={(event) => { if (saving || !validMeetingRange) event.preventDefault(); }}>
                         Save proposed meeting
                       </button>
@@ -1247,7 +1318,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
               </div>
 
               <section ref={panelContent} id="calendar-panel" aria-labelledby="calendar-panel-title" tabIndex={0}
-                onScroll={(event) => panelScrollPositions.current.set(panelScrollKey, event.currentTarget.scrollTop)}
+                onScroll={(event) => {
+                  if (visible) panelScrollPositions.current.set(panelScrollKey, event.currentTarget.scrollTop);
+                }}
                 className="min-h-0 max-h-[65dvh] overflow-y-auto overscroll-y-contain rounded-b-xl p-4 [scrollbar-gutter:stable] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 min-[1180px]:[@media(min-height:32rem)]:max-h-none min-[1180px]:[@media(min-height:32rem)]:flex-1">
                 <div className={panel?.kind === "day" ? "mb-3 flex items-center justify-between gap-3" : "sr-only"}>
                   <h3 ref={panelHeading} id="calendar-panel-title" tabIndex={-1} className="text-sm font-semibold focus:outline-none">
@@ -1443,7 +1516,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                   onClick={dismissCancellation}>
                   Keep meeting
                 </button>
-                <button type="submit" disabled={saving}
+                <button type="submit" disabled={saving} aria-disabled={checkingSession || undefined}
                   className="rounded-lg bg-rose-700 px-3 py-2 text-sm font-semibold text-white enabled:hover:bg-rose-800 disabled:opacity-50">
                   {cancellation.pending ? "Cancelling…" : "Confirm cancellation"}
                 </button>
