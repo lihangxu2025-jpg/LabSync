@@ -685,6 +685,38 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       }
     });
 
+    await t.test("preserves text/csv MIME type in the published S3 object", async () => {
+      const keys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
+      const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+      const endpoint = "http://127.0.0.1:19090";
+      const id = "resource-csv";
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+        const missing = nock(endpoint).head(`/labsync-test/${id}`)
+          .reply(404, "", { "x-amz-error-code": "NoSuchKey" });
+        const source = nock(endpoint).head(`/labsync-test/staging/${id}`)
+          .reply(200, "", { etag: '"csv-etag"', "content-length": "14", "content-type": "text/csv" });
+        const copy = nock(endpoint).put(`/labsync-test/${id}`)
+          .matchHeader("content-type", "text/csv")
+          .matchHeader("x-amz-metadata-directive", "REPLACE")
+          .query(true)
+          .reply(200, `<CopyObjectResult><ETag>"csv-etag"</ETag><LastModified>2026-11-23T00:00:00.000Z</LastModified></CopyObjectResult>`, { "content-type": "application/xml" });
+        const { copyStoredFile } = await import("../dist/storage.js");
+        const size = await copyStoredFile(`staging/${id}`, id);
+        assert.equal(size, 14n);
+        assert.ok(missing.isDone() && source.isDone() && copy.isDone());
+      } finally {
+        nock.cleanAll();
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
     await t.test("does not treat S3 access denied as a missing destination", async () => {
       const keys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
       const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
