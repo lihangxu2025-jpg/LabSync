@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   buildTorontoWeekGrid, calendarCellMinutes as CELL_MINUTES, calendarCellsPerDay as CELLS_PER_DAY,
   calendarDaysPerWeek as DAYS_PER_WEEK, calendarTimeLabel as timeLabel, calendarTimeZone as TIME_ZONE,
@@ -27,6 +27,7 @@ const FULL_DAY_SLOTS = { start: 0, end: CELLS_PER_DAY };
 const secondaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
 const primaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-sm font-medium text-white enabled:hover:bg-blue-700 disabled:opacity-50";
 const field = "min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal";
+const calendarFooter = "shrink-0 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4 min-[1180px]:[@media(min-height:32rem)]:min-h-[4.75rem]";
 const chip = "rounded-full border px-3 py-1 text-xs font-medium disabled:opacity-50";
 const chipOn = "border-blue-200 bg-blue-50 text-blue-800";
 const chipOff = "border-slate-300 bg-white text-slate-600 enabled:hover:bg-slate-50";
@@ -253,6 +254,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     setLoadState("loading");
   }
   const drag = useRef<CalendarDrag | null>(null);
+  const panelContent = useRef<HTMLElement>(null);
   const panelHeading = useRef<HTMLHeadingElement>(null);
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const meetingsButton = useRef<HTMLButtonElement>(null);
@@ -300,11 +302,16 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const saving = savingAvailability || savingMeeting;
   const selectionDisabled = savingMeeting || (mode === "availability" && savingAvailability);
   const cancellationRange = cancellation && formatMeetingRange(cancellation.meeting.startsAt, cancellation.meeting.endsAt);
-  const finderOpen = panel === null || panel.kind === "finder";
+  const activeTab = panel?.kind ?? "finder";
+  const finderOpen = activeTab === "finder";
   const visibleSlots = showFullDay ? FULL_DAY_SLOTS : WORKING_SLOTS;
   const previewCandidate = useMemo(() => previewRange && visibleMemberIds?.length
     ? previewAttendance(previewRange, visibleMemberIds, availability)
     : null, [previewRange, visibleMemberIds, availability]);
+
+  useLayoutEffect(() => {
+    if (panelContent.current) panelContent.current.scrollTop = 0;
+  }, [activeTab, weekStart]);
 
   useEffect(() => {
     if (panel) panelHeading.current?.focus({ preventScroll: true });
@@ -519,12 +526,13 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }, [loadState, savingDraft, calendarRefresh, refreshCalendar]);
 
   useEffect(() => {
-    // Results kept while the finder was closed may be stale, so reopening shows the loading state again.
-    // 查找面板关闭期间保留的结果可能已过期，重新打开时再次显示加载状态。
-    if (!finderOpen || loadState !== "ready" || visibleMemberIds === null) {
+    if (loadState !== "ready" || visibleMemberIds === null) {
       candidateQueryLoaded.current = null;
       return;
     }
+    // Reopening Find time keeps the results for matching filters while the API is checked again.
+    // 重新打开 Find time 时，保留与当前筛选匹配的结果，并在后台重新读取。
+    if (!finderOpen) return;
     if (visibleMemberIds.length === 0) {
       candidateQueryLoaded.current = null;
       setCandidateState("idle");
@@ -688,12 +696,17 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     });
   }
 
-  function useCandidate(candidate: TimeRange) {
-    setPanel(null);
+  function changeMode(next: CalendarMode) {
+    drag.current = null;
+    if (panel?.kind === "day") setPanel(null);
     setPreviewRange(null);
-    setMode("meeting");
+    setMode(next);
+  }
+
+  function useCandidate(candidate: TimeRange) {
+    changeMode("meeting");
     updateMeetingDraft(draftFromRange(candidate));
-    requestAnimationFrame(() => meetingStartInput.current?.focus());
+    requestAnimationFrame(() => meetingStartInput.current?.focus({ preventScroll: true }));
   }
 
   function openPanel(next: CalendarPanel, trigger: HTMLButtonElement) {
@@ -948,7 +961,6 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const shownMeetings = panel?.kind === "meetings" && panel.meetingIds
     ? meetingSlots.filter(({ id }) => panel.meetingIds?.includes(id))
     : meetingSlots;
-  const activeTab = panel === null ? "finder" : panel.kind;
   const hasUnsavedEdits = !sameCells(selected, ownSavedCells.current);
   const panelTitle = activeTab === "finder" ? "Find time"
     : activeTab === "members" ? "Members"
@@ -992,12 +1004,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           {loadState === "ready" && (
             <button type="button" className={`${mode === "meeting" ? secondaryButton : primaryButton} w-full sm:w-auto`}
               disabled={savingMeeting} aria-controls={mode === "meeting" ? "meeting-composer" : undefined}
-              onClick={() => {
-                drag.current = null;
-                setPanel(null);
-                setPreviewRange(null);
-                setMode(mode === "meeting" ? "availability" : "meeting");
-              }}>
+              onClick={() => changeMode(mode === "meeting" ? "availability" : "meeting")}>
               {mode === "meeting" ? "Back to availability" : <><span aria-hidden="true">+</span> Propose meeting</>}
             </button>
           )}
@@ -1042,11 +1049,6 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                       Teammates available
                     </li>
                     <li className="flex items-center gap-1.5"><span aria-hidden="true" className="h-1 w-3.5 rounded-full bg-rose-600" /> Proposed meeting</li>
-                    {mode === "meeting" && (
-                      <li className="flex items-center gap-1.5">
-                        <span aria-hidden="true" className="h-2.5 w-3.5 rounded-sm border-2 border-indigo-600 bg-indigo-200/25" /> Meeting draft
-                      </li>
-                    )}
                   </ul>
                 </div>
               )}
@@ -1096,7 +1098,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                 </div>
 
                 {mode === "availability" ? (
-                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4">
+                  <div className={`${calendarFooter} flex flex-wrap items-center justify-between gap-2.5`}>
                     <div className="min-w-0 text-sm min-[1180px]:flex min-[1180px]:flex-wrap min-[1180px]:items-center min-[1180px]:gap-x-3">
                       {previewCandidate ? (
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1140,11 +1142,16 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                   </div>
                 ) : (
                   <form id="meeting-composer" aria-label="Propose a meeting"
-                    className="shrink-0 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4"
+                    className={calendarFooter}
                     onSubmit={(event) => { event.preventDefault(); void saveMeeting(); }}>
                     <div className="flex flex-wrap items-end gap-x-2.5 gap-y-1.5">
                       <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
-                        {meetingDraft.startsAt.zone ? "Starts (" + meetingDraft.startsAt.zone + ")" : "Starts"}
+                        <span className="flex flex-wrap items-center justify-between gap-x-1">
+                          <span>{meetingDraft.startsAt.zone ? "Starts (" + meetingDraft.startsAt.zone + ")" : "Starts"}</span>
+                          <span aria-hidden="true" className="flex items-center gap-1 font-normal text-slate-600">
+                            <span className="h-2.5 w-3.5 rounded-sm border-2 border-indigo-600 bg-indigo-200/25" /> Meeting draft
+                          </span>
+                        </span>
                         <input ref={meetingStartInput} type="datetime-local" required step={CELL_MINUTES * 60}
                           min={weekStart + "T00:00"} max={dates[DAYS_PER_WEEK - 1] + "T23:30"}
                           className={`${field} min-w-0 w-full`} value={meetingDraft.startsAt.input}
@@ -1187,7 +1194,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           </section>
 
           {loadState === "ready" && (
-            <aside aria-label="Calendar tools" className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm min-[1180px]:max-h-full">
+            <aside aria-label="Calendar tools" className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm min-[1180px]:max-h-full min-[1180px]:[@media(min-height:32rem)]:h-full">
               <div className="flex shrink-0 border-b border-slate-200 px-1.5" role="group" aria-label="Calendar tools">
                 {([
                   ["finder", "Find time", null],
@@ -1213,8 +1220,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                 ))}
               </div>
 
-              <section key={activeTab} id="calendar-panel" aria-labelledby="calendar-panel-title" tabIndex={0}
-                className="min-h-0 max-h-[65dvh] overflow-y-auto overscroll-y-contain rounded-b-xl p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 min-[1180px]:[@media(min-height:32rem)]:max-h-none">
+              <section ref={panelContent} id="calendar-panel" aria-labelledby="calendar-panel-title" tabIndex={0}
+                className="min-h-0 max-h-[65dvh] overflow-y-auto overscroll-y-contain rounded-b-xl p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 min-[1180px]:[@media(min-height:32rem)]:max-h-none min-[1180px]:[@media(min-height:32rem)]:flex-1">
                 <div className={panel?.kind === "day" ? "mb-3 flex items-center justify-between gap-3" : "sr-only"}>
                   <h3 ref={panelHeading} id="calendar-panel-title" tabIndex={-1} className="text-sm font-semibold focus:outline-none">
                     {panelTitle}
