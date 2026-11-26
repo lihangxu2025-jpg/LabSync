@@ -2,18 +2,52 @@ import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../auth.js";
 import { findProjectMembership, type ProjectHandler } from "../project-access.js";
 
-const subscriptions = new Map<string, Set<() => void>>();
+type CalendarClient = { userId: string; clientId: string };
+type AvailabilitySource = CalendarClient & { saveId?: string };
+type Notify = (frame: string, source?: CalendarClient & { ownFrame?: string }) => void;
+
+const subscriptions = new Map<string, Set<Notify>>();
 const heartbeatMs = 20_000;
+
+export function parseCalendarEventId(value: unknown) {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value) ? value : undefined;
+}
+
+/**
+ * Every change uses the calendar.changed event; data.change says what changed so clients can choose what to
+ * reread. Meeting changes can span weeks, so they carry no week. Availability belongs to one week.
+ * 所有变更都使用 calendar.changed 事件，data.change 说明变更类型，客户端据此决定重新读取哪些数据。
+ * 会议可能跨周，因此不带周次；空闲时间属于某一周，因此带上 weekStart。
+ */
 const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
+const availabilityChanged = (weekStart: string, saveId?: string) =>
+  `event: calendar.changed\ndata: ${JSON.stringify({ change: "availability", weekStart, saveId })}\n\n`;
+
+function publish(projectId: string, frame: string, source?: Parameters<Notify>[1]) {
+  for (const notify of subscriptions.get(projectId) ?? []) {
+    notify(frame, source);
+  }
+}
 
 /**
  * Broadcast after a meeting creation or cancellation commits.
  * 会议新建或取消提交到数据库后广播给同组成员。
  */
 export function publishMeetingChange(projectId: string) {
-  for (const notify of subscriptions.get(projectId) ?? []) {
-    notify();
-  }
+  publish(projectId, meetingChanged);
+}
+
+/**
+ * Broadcast after a member's availability for one week commits. Callers publish only after a successful write.
+ * 某位成员某一周的空闲时间提交到数据库后广播。调用方只在写入成功后发布。
+ */
+export function publishAvailabilityChange(projectId: string, weekStart: string, source?: AvailabilitySource) {
+  const origin = source && {
+    userId: source.userId,
+    clientId: source.clientId,
+    ownFrame: source.saveId ? availabilityChanged(weekStart, source.saveId) : undefined,
+  };
+  publish(projectId, availabilityChanged(weekStart), origin);
 }
 
 /**
@@ -23,11 +57,16 @@ export function publishMeetingChange(projectId: string) {
 export const subscribeToCalendar: ProjectHandler = (request, response) => {
   if (response.destroyed) return;
   const { projectId, userId } = response.locals.projectAccess;
-  const subscribers = subscriptions.get(projectId) ?? new Set<() => void>();
+  const clientId = parseCalendarEventId((request.query as { clientId?: unknown }).clientId);
+  const subscribers = subscriptions.get(projectId) ?? new Set<Notify>();
   let heartbeat: ReturnType<typeof setTimeout>;
   let closed = false;
   let waitingForDrain = false;
-  let pendingMeetingChange = false;
+  // Frames held back while writes are paused. Identical frames ask for the same reread, so a Set keeps one each:
+  // at most one meeting change and one availability change per week, in first-seen order.
+  // 写入暂停期间积压的帧。相同的帧对应同一次重新读取，因此用 Set 去重：
+  // 最多保留一条会议变更，以及每周一条空闲变更，并按首次出现的顺序补发。
+  const pending = new Set<string>();
 
   function send(frame: string) {
     if (!closed && !response.destroyed && !response.writableEnded) {
@@ -37,23 +76,30 @@ export const subscribeToCalendar: ProjectHandler = (request, response) => {
     }
   }
 
-  function notify() {
+  const notify: Notify = (frame, source) => {
+    const fromThisTab = source?.userId === userId && source.clientId === clientId;
+    // Older clients only accept untagged writes from other tabs. A client with a save ID decides if
+    // it still needs a reread, even when the write's HTTP response was lost.
+    // 旧客户端只接收其他窗口发起的变更；携带保存 ID 的客户端在保存响应丢失时仍能按通知补读。
+    if (fromThisTab && !source.ownFrame) return;
     if (waitingForDrain) {
-      // All meeting events invalidate the same calendar snapshot, so keep just one.
-      // 会议变更都只通知客户端重读周历，积压时合并为一条。
-      pendingMeetingChange = true;
+      // A queued invalidation stays untagged so repeated saves can coalesce by week.
+      // 积压期间按周合并通知，因而不携带单次保存 ID。
+      pending.add(frame);
       return;
     }
-    send(meetingChanged);
-  }
+    send(fromThisTab ? source.ownFrame ?? frame : frame);
+  };
 
   function resumeWrites() {
     waitingForDrain = false;
-    if (pendingMeetingChange) {
-      // Flush the change accumulated while paused. The earlier frame was already handed to Node.
-      // 补发暂停期间积累的变更。之前的帧已交给 Node。
-      pendingMeetingChange = false;
-      notify();
+    // Flush the changes accumulated while paused, stopping again if Node asks to wait.
+    // The earlier frame was already handed to Node.
+    // 补发暂停期间积累的变更，如果 Node 再次要求等待就暂停。之前的帧已交给 Node。
+    for (const frame of pending) {
+      pending.delete(frame);
+      send(frame);
+      if (waitingForDrain) break;
     }
   }
 

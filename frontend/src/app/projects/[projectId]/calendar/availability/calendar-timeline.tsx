@@ -26,6 +26,7 @@ type TimelineProps = {
   draft: CalendarGridRange | null;
   candidate: Highlight | null;
   disabled: boolean;
+  selectionDisabled: boolean;
   meetingsByCell: ReadonlyMap<number, readonly TimelineMeeting[]>;
   otherAvailabilityByCell: ReadonlyMap<number, readonly Teammate[]>;
   onBeginSelection: (index: number) => void;
@@ -70,7 +71,7 @@ function overlaps(ranges: readonly CalendarGridRange[], interval: CalendarGridRa
 }
 
 export default function CalendarTimeline({
-  dates, cells, selected, selectionMode, draft, candidate, disabled, meetingsByCell, otherAvailabilityByCell,
+  dates, cells, selected, selectionMode, draft, candidate, disabled, selectionDisabled, meetingsByCell, otherAvailabilityByCell,
   onBeginSelection, onContinueSelection, onActivateSlot, onEditDay, onOpenMeetings,
 }: TimelineProps) {
   const [focusedSlot, setFocusedSlot] = useState(0);
@@ -164,7 +165,7 @@ export default function CalendarTimeline({
                     tabIndex={editable && index === tabStop ? 0 : -1}
                     aria-label={label} aria-disabled={!editable || undefined}
                     aria-pressed={selectionMode === "meeting" ? inDraft : active}
-                    title={span + teammateNote + clockNote} disabled={disabled}
+                    title={span + teammateNote + clockNote} disabled={selectionDisabled}
                     onFocus={() => setFocusedSlot(index)}
                     onKeyDown={(event) => navigateSlots(event, index)}
                     onPointerDown={(event) => {

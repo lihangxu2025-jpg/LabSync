@@ -2,7 +2,7 @@ import { Router, json, type ErrorRequestHandler } from "express";
 import { authBaseURL } from "../auth.js";
 import { requireProjectMember, type ProjectHandler } from "../project-access.js";
 import { parseCandidateQuery } from "./candidates.js";
-import { publishMeetingChange, subscribeToCalendar } from "./events.js";
+import { parseCalendarEventId, publishAvailabilityChange, publishMeetingChange, subscribeToCalendar } from "./events.js";
 import { cancelMeetingSlot, createMeetingSlot, readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
 import { CalendarInputError, parseAvailability, parseCalendarWeek, parseTimeInterval } from "./time.js";
 
@@ -31,6 +31,11 @@ const putAvailability: ProjectHandler = async (request, response) => {
     return;
   }
   response.json(saved);
+  // The transaction has committed; failed or rolled-back saves throw before this line and send nothing.
+  // 事务已提交；失败或回滚的保存会在此之前抛出异常，不发送通知。
+  const clientId = parseCalendarEventId(request.get("X-Calendar-Client-Id"));
+  const saveId = parseCalendarEventId(request.get("X-Calendar-Save-Id"));
+  publishAvailabilityChange(projectId, saved.weekStart, clientId ? { userId, clientId, saveId } : undefined);
 };
 
 /**
@@ -95,6 +100,14 @@ const getCandidates: ProjectHandler = async (request, response) => {
   const candidates = await readMeetingCandidates(projectId, userId, week, options);
   if (!candidates) {
     response.status(403).json({ error: "Project membership is required." });
+    return;
+  }
+  if ("invalidInvitees" in candidates) {
+    response.status(400).json({
+      error: "Every userId must belong to this project.",
+      code: "INVALID_INVITEES",
+      members: candidates.members,
+    });
     return;
   }
   response.json(candidates);
