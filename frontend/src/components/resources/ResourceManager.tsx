@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import SignInLink from "@/components/auth/SignInLink";
+import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 
 type Experiment = {
   id: string;
@@ -18,18 +19,6 @@ type Resource = {
   sizeBytes: string | null;
 };
 
-/**
- * Thrown when a project API reports that the session is gone (401) during a later action.
- * Operation-level 403s, such as deleting another person's file, keep their own messages.
- * 后续操作中项目接口报告会话已失效（401）时抛出。
- * 操作级 403（例如删除他人上传的文件）继续使用各自的提示。
- */
-class SessionExpiredError extends Error {}
-
-function throwIfSignedOut(response: Response) {
-  if (response.status === 401) throw new SessionExpiredError("A valid session is required.");
-}
-
 type ResourceManagerProps = {
   projectId: string;
 };
@@ -41,7 +30,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [error, setError] = useState("");
   // 401 and 403 get their own messages; other failures keep the generic one.
   // 401 和 403 使用各自的提示，其他失败沿用通用提示。
-  const [accessIssue, setAccessIssue] = useState<"unauthorized" | "forbidden" | null>(null);
+  const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [creating, setCreating] = useState(false);
@@ -57,14 +46,19 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
   const [createError, setCreateError] = useState("");
 
   /**
-   * Switch to the signed-out view and drop project data loaded under the old session.
-   * 切换到未登录视图，并清除旧会话下加载的项目数据。
+   * Leave the resource view when the session (401) or project membership (confirmed 403) is gone,
+   * dropping experiments and files loaded under the old access.
+   * Operation-level 403s, such as deleting another member's file, never reach this function.
+   * 会话（401）或项目成员资格（经复核的 403）失效时退出资源视图，并清除旧权限下加载的实验和文件。
+   * 操作级 403（例如删除其他成员的文件）不会进入此函数。
    */
-  function showSignedOut() {
+  function showAccessIssue(issue: AccessIssue) {
     setExperiments([]);
     setResources([]);
     setUploadMessage("");
-    setAccessIssue("unauthorized");
+    setUploadError("");
+    setCreateError("");
+    setAccessIssue(issue);
   }
 
   useEffect(() => {
@@ -150,7 +144,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         },
       );
 
-      throwIfSignedOut(response);
+      await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         throw new Error("Failed to create experiment.");
       }
@@ -160,8 +154,8 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       setName("");
       setDescription("");
     } catch (error) {
-      if (error instanceof SessionExpiredError) {
-        showSignedOut();
+      if (error instanceof ProjectAccessError) {
+        showAccessIssue(error.issue);
         return;
       }
       setCreateError("Could not create experiment. Please try again.");
@@ -197,7 +191,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         }),
       });
 
-      throwIfSignedOut(initResponse);
+      await throwIfProjectAccessLost(projectId, initResponse);
       if (!initResponse.ok) {
         throw new Error("Could not initialize the upload.");
       }
@@ -213,8 +207,13 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         body: uploadFile,
       });
 
+      // This response comes from cloud storage, not the project API, so a 403 here is a storage
+      // rejection (for example an expired upload link), never a membership change.
+      // 该响应来自云存储而非项目接口，因此这里的 403 是存储拒绝（例如上传链接过期），与成员资格无关。
       if (!fileResponse.ok) {
-        throw new Error("File upload failed.");
+        throw new Error(fileResponse.status === 403
+          ? "Cloud storage rejected the upload. The upload link may have expired; try again."
+          : "File upload failed.");
       }
 
       const completeResponse = await fetch(
@@ -222,9 +221,14 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         { method: "POST" },
       );
 
-      throwIfSignedOut(completeResponse);
+      await throwIfProjectAccessLost(projectId, completeResponse);
       if (!completeResponse.ok) {
-        throw new Error("Could not confirm the uploaded file.");
+        // A member who did not start this upload gets the server's reason.
+        // 不是该上传发起人的成员会看到服务端给出的原因。
+        const body = (await completeResponse.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(completeResponse.status === 403 && body?.error
+          ? body.error
+          : "Could not confirm the uploaded file.");
       }
 
       setUploadMessage("File uploaded successfully.");
@@ -238,7 +242,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
       try {
         const listResponse = await fetch(listUrl, { cache: "no-store" });
-        throwIfSignedOut(listResponse);
+        await throwIfProjectAccessLost(projectId, listResponse);
         if (!listResponse.ok) {
           throw new Error("Resource list refresh failed.");
         }
@@ -246,8 +250,8 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         const data: { resources: Resource[] } = await listResponse.json();
         setResources(data.resources);
       } catch (error) {
-        if (error instanceof SessionExpiredError) {
-          showSignedOut();
+        if (error instanceof ProjectAccessError) {
+          showAccessIssue(error.issue);
           return;
         }
         setUploadMessage(
@@ -255,8 +259,8 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         );
       }
     } catch (error) {
-      if (error instanceof SessionExpiredError) {
-        showSignedOut();
+      if (error instanceof ProjectAccessError) {
+        showAccessIssue(error.issue);
         return;
       }
       setUploadError(
@@ -274,7 +278,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         `${base}/${encodeURIComponent(resourceId)}/download`,
       );
 
-      throwIfSignedOut(response);
+      await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         throw new Error("Could not prepare the download.");
       }
@@ -282,8 +286,8 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       const data: { downloadUrl: string } = await response.json();
       window.location.assign(data.downloadUrl);
     } catch (error) {
-      if (error instanceof SessionExpiredError) {
-        showSignedOut();
+      if (error instanceof ProjectAccessError) {
+        showAccessIssue(error.issue);
         return;
       }
       window.alert("Download failed. Please try again.");
@@ -303,7 +307,9 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         { method: "DELETE" },
       );
 
-      throwIfSignedOut(response);
+      // A member deleting someone else's file also gets 403; the membership check keeps the page.
+      // 成员删除他人文件时也会收到 403；成员资格复核会让页面保持可用。
+      await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         if (response.status === 403) {
           throw new Error("Only the uploader can delete this file.");
@@ -315,8 +321,8 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
         current.filter((resource) => resource.id !== resourceId),
       );
     } catch (error) {
-      if (error instanceof SessionExpiredError) {
-        showSignedOut();
+      if (error instanceof ProjectAccessError) {
+        showAccessIssue(error.issue);
         return;
       }
       window.alert(

@@ -125,6 +125,18 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
     if (urlWeekStart === null) setWeekStart(weekStart);
   }, [urlWeekStart, weekStart]);
 
+  // Mirror the chosen length and invitees into the URL, so reloading or signing in from this page
+  // keeps them. "Whole group" omits userIds; a custom choice, even an empty one, writes it.
+  // 将所选时长和受邀成员同步到 URL，刷新或从本页登录后仍保留。"Whole group" 省略 userIds；
+  // 自定义选择（包括全部取消）会写入 userIds。
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("durationMinutes", String(duration));
+    if (selection.mode === "all") url.searchParams.delete("userIds");
+    else url.searchParams.set("userIds", selection.ids.join(","));
+    if (url.href !== window.location.href) window.history.replaceState(null, "", url);
+  }, [duration, selection]);
+
   useEffect(() => {
     if (noneSelected) return;
     const controller = new AbortController();

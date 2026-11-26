@@ -10,6 +10,7 @@ import {
   selectTorontoMeetingRange, shiftWeek, type CalendarGridRange, type TorontoGridCell, type TorontoMeetingTime,
 } from "@/lib/toronto-time";
 import SignInLink from "@/components/auth/SignInLink";
+import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 import CalendarTimeline from "./calendar-timeline";
 
 const DURATIONS = [30, 60, 90] as const;
@@ -52,7 +53,6 @@ type Candidate = TimeRange & {
 };
 type CandidatesResponse = { inviteeIds: string[]; hasFullAttendance: boolean; candidates: Candidate[] };
 type SessionResponse = { user?: { id?: string } };
-type AccessIssue = "unauthorized" | "forbidden";
 
 /**
  * A calendar load that failed because the session is missing (401) or lacks membership (403).
@@ -64,6 +64,10 @@ class CalendarAccessError extends Error {
       ? "You are not signed in. Sign in to view and edit this calendar."
       : "You are signed in, but your account is not a member of this project.");
   }
+}
+
+function accessIssueOf(error: unknown): AccessIssue | null {
+  return error instanceof CalendarAccessError || error instanceof ProjectAccessError ? error.issue : null;
 }
 const emptyMeetingDraft: MeetingDraft = { startsAt: { input: "", iso: null }, endsAt: { input: "", iso: null } };
 
@@ -612,11 +616,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ weekStart: savedWeek, intervals }),
       });
-      if (response.status === 401) throw new CalendarAccessError("unauthorized");
+      // 401, or a 403 confirmed by the membership check, leaves the calendar; other 403s keep the server's reason.
+      // 401 或经成员资格复核确认的 403 会退出周历；其他 403 显示服务端给出的原因。
+      await throwIfProjectAccessLost(projectId, response);
       const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-      if (!response.ok) {
-        throw new Error(responseMessage(response.status, payload?.error ?? "Could not save availability."));
-      }
+      if (!response.ok) throw new Error(payload?.error ?? "Could not save availability.");
       if (activeViewKeyRef.current !== saveViewKey) return;
       setPreviewCandidate(null);
       const savedMessage = intervals.length === 0 ? "Saved: no availability this week." : "Availability saved.";
@@ -626,8 +630,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setMessage(savedMessage);
     } catch (error) {
       if (activeViewKeyRef.current !== saveViewKey) return;
-      if (error instanceof CalendarAccessError) {
-        showAccessIssue(error.issue);
+      const issue = accessIssueOf(error);
+      if (issue) {
+        showAccessIssue(issue);
         return;
       }
       setSaveState("error");
@@ -639,13 +644,16 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     if (saving || !validMeetingRange) return;
     const saveViewKey = activeViewKey;
     setMeetingSave({ state: "saving", message: "" });
+    // Show only the latest meeting result.
+    // 只显示最近一次会议操作的结果。
+    setCancellationMessage("");
     try {
       const response = await fetch(`${calendarPath}/meetings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ startsAt: meetingDraft.startsAt.iso, endsAt: meetingDraft.endsAt.iso }),
       });
-      if (response.status === 401) throw new CalendarAccessError("unauthorized");
+      await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error ?? "Could not save the proposed meeting.");
@@ -658,8 +666,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         : [...current, meeting].sort((left, right) => left.startsAt.localeCompare(right.startsAt)));
       setMeetingDrafts((current) => ({ ...current, [weekStart]: emptyMeetingDraft }));
     } catch (error) {
-      if (activeViewKeyRef.current === saveViewKey && error instanceof CalendarAccessError) {
-        showAccessIssue(error.issue);
+      const issue = accessIssueOf(error);
+      if (activeViewKeyRef.current === saveViewKey && issue) {
+        showAccessIssue(issue);
       } else if (activeViewKeyRef.current === saveViewKey) {
         setMeetingSave({ state: "error", message: error instanceof Error ? error.message : "Could not save the proposed meeting." });
       }
@@ -692,7 +701,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
     try {
       const response = await fetch(`${calendarPath}/meetings/${encodeURIComponent(meeting.id)}`, { method: "DELETE" });
-      if (response.status === 401) throw new CalendarAccessError("unauthorized");
+      // A member who did not propose this meeting also gets 403; the membership check keeps their calendar open.
+      // 不是会议发起人的成员也会收到 403；成员资格复核会让其周历保持可用。
+      await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error ?? "Could not cancel the proposed meeting.");
@@ -701,11 +712,15 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       meetingReads.current.applied = ++meetingReads.current.started;
       setMeetingSlots((current) => current.filter(({ id }) => id !== meeting.id));
       dismissCancellation();
+      // Replace an earlier "Proposed meeting saved." so only the latest result is shown.
+      // 替换之前的 "Proposed meeting saved."，只显示最近一次的结果。
+      setMeetingSave({ state: "idle", message: "" });
       setCancellationMessage("Proposed meeting cancelled.");
       void refreshMeetingSlots();
     } catch (error) {
-      if (activeViewKeyRef.current === cancelViewKey && error instanceof CalendarAccessError) {
-        showAccessIssue(error.issue);
+      const issue = accessIssueOf(error);
+      if (activeViewKeyRef.current === cancelViewKey && issue) {
+        showAccessIssue(issue);
       } else if (activeViewKeyRef.current === cancelViewKey) {
         setCancellation({
           meeting,

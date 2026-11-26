@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 
 const field = "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-base read-only:bg-slate-100";
@@ -34,6 +34,12 @@ export default function LoginForm({ returnTo }: { returnTo: string }) {
   // A ref blocks a second submit before React re-renders the disabled button.
   // 用 ref 拦截 React 还未重新渲染禁用按钮时的第二次提交。
   const submitting = useRef(false);
+  // The server-rendered form can be visible before this component hydrates. Until then the submit
+  // button stays disabled, which also blocks pressing Enter, so the browser never submits natively.
+  // 服务端渲染的表单可能在组件完成 hydration 前就已显示。在此之前提交按钮保持禁用，
+  // 按 Enter 也无法提交，因此浏览器不会执行原生表单提交。
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,7 +80,9 @@ export default function LoginForm({ returnTo }: { returnTo: string }) {
   return (
     <Card className="mt-8 border-slate-200">
       <CardContent>
-        <form onSubmit={handleSubmit} className="space-y-4" aria-describedby={error ? "login-error" : undefined}>
+        {/* method="post" keeps credentials out of the URL even if a native submit ever happens.
+            即使发生原生提交，method="post" 也能避免邮箱和密码出现在网址中。 */}
+        <form method="post" onSubmit={handleSubmit} className="space-y-4" aria-describedby={error ? "login-error" : undefined}>
           <div className="space-y-1">
             <label htmlFor="login-email" className="block text-sm font-medium">Email</label>
             <input id="login-email" name="email" type="email" autoComplete="username" inputMode="email"
@@ -88,7 +96,7 @@ export default function LoginForm({ returnTo }: { returnTo: string }) {
               onChange={(event) => setPassword(event.target.value)} className={field} />
           </div>
           {error && <p id="login-error" role="alert" className="text-sm text-red-700">{error}</p>}
-          <button type="submit" disabled={pending} aria-disabled={pending}
+          <button type="submit" disabled={!hydrated || pending} aria-disabled={!hydrated || pending}
             className="w-full rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-60">
             {pending ? "Signing in…" : "Sign in"}
           </button>
