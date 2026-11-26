@@ -1038,10 +1038,10 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
           S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
         });
-        await db.query(`CREATE OR REPLACE FUNCTION fail_resource_delete() RETURNS trigger AS $
+        await db.query(`CREATE OR REPLACE FUNCTION fail_resource_delete() RETURNS trigger AS $$
           BEGIN
             RAISE EXCEPTION 'simulated delete failure';
-          END; $ LANGUAGE plpgsql`);
+          END; $$ LANGUAGE plpgsql`);
         await db.query(`CREATE TRIGGER fail_resource_delete BEFORE DELETE ON "Resource"
           FOR EACH ROW EXECUTE FUNCTION fail_resource_delete()`);
 
