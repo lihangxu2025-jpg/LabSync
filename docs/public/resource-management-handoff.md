@@ -53,7 +53,15 @@ The resource starts as `PENDING` and becomes `AVAILABLE` after confirmation. Pen
 
 The download API returns a signed URL valid for five minutes.
 
-Only the original uploader can delete a resource. Deletion first commits a `DELETING` state under a row lock; that state blocks subsequent publication and hides the resource from listings and downloads. The backend then removes staged and published objects and deletes the database row. Failed storage operations or database deletes leave a hidden `DELETING` record so the uploader can retry DELETE without exposing stale files. Simultaneous confirmation and deletion serialize on the same row lock.
+Only the original uploader can delete a resource. Deletion first commits a `DELETING` state under a row lock; that state blocks subsequent publication and hides the resource from listings and downloads. The backend then removes staged and published objects and deletes the database row. Failed storage operations or database deletes leave a hidden `DELETING` record so the uploader can retry DELETE without exposing stale files. Simultaneous confirmation and deletion serialize on the same row lock. A crashed request or repeated storage failure may leave a hidden `DELETING` row. Operators can retry these independently of the UI:
+
+```bash
+cd backend
+npm run build
+node scripts/retry-resource-cleanup.mjs --apply
+```
+
+Schedule this command in the deployment's trusted job runner (for example, daily), with access to the same PostgreSQL and storage credentials. Cleanup is safe to retry because deletion is idempotent. Do not use an unauthenticated HTTP endpoint for maintenance.
 
 ## Access Control
 
