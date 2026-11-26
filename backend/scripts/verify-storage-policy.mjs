@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
-import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetBucketVersioningCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 config({ path: fileURLToPath(new URL("../.env", import.meta.url)) });
 
@@ -17,6 +17,11 @@ const client = new S3Client({
 });
 const key = `projects/__labsync_probe__/resources/${randomUUID()}`;
 try {
+  const versioning = await client.send(new GetBucketVersioningCommand({ Bucket: bucket }));
+  if (versioning.Status !== undefined) {
+    throw new Error(`Bucket versioning is ${versioning.Status}; LabSync requires a bucket that has never enabled versioning.`);
+  }
+  console.log("Verified: S3 bucket versioning is not enabled.");
   try {
     await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
     throw new Error("Unexpected existing object at the randomly generated probe key.");
