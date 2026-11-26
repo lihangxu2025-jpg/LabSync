@@ -627,14 +627,14 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
         });
         await db.query(`
-          CREATE OR REPLACE FUNCTION fail_resource_publication() RETURNS trigger AS $
+          CREATE OR REPLACE FUNCTION fail_resource_publication() RETURNS trigger AS $$
           BEGIN
             IF NEW.status = 'AVAILABLE' AND OLD.status = 'PENDING' THEN
               RAISE EXCEPTION 'simulated database failure';
             END IF;
             RETURN NEW;
           END;
-          $ LANGUAGE plpgsql
+          $$ LANGUAGE plpgsql
         `);
         await db.query(`CREATE TRIGGER fail_resource_publication
           BEFORE UPDATE ON "Resource" FOR EACH ROW EXECUTE FUNCTION fail_resource_publication()`);
