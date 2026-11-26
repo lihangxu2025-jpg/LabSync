@@ -57,8 +57,8 @@ export default function AppHeader({ projectId }: { projectId: string }) {
   ];
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
-      <div className="mx-auto flex h-14 max-w-[1600px] items-center gap-3 px-3 sm:gap-5 sm:px-7">
+    <header className="sticky top-0 z-30 h-(--project-header-height) border-b border-slate-200 bg-white">
+      <div className="mx-auto flex h-full max-w-[1600px] items-center gap-3 px-3 sm:gap-5 sm:px-7">
         <Link href="/" className="flex shrink-0 items-center gap-2 font-semibold text-slate-900" aria-label="LabSync home">
           <span aria-hidden="true" className="grid size-6 place-items-center rounded-md bg-blue-600 text-[13px] text-white">L</span>
           <span className="hidden sm:inline">LabSync</span>

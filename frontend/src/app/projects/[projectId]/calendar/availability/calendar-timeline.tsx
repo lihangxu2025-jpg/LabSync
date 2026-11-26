@@ -137,7 +137,7 @@ export default function CalendarTimeline({
     <div className={styles.week} role="group"
       aria-label={`Weekly calendar, Monday through Sunday, ${timeLabel(from)} to ${timeLabel(to)}`}
       style={{ "--slots": visibleCount } as CSSProperties}>
-      <div className={`${styles.row} border-b border-slate-200 text-[11px] text-slate-500`}>
+      <div className={`${styles.row} sticky top-0 z-10 border-b border-slate-200 bg-white text-[11px] text-slate-500`}>
         <span aria-hidden="true" />
         <div className={styles.axis} aria-label="Toronto time">
           {ticks.map((slot) => (

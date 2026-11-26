@@ -974,14 +974,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   return (
     <>
-      <main className="mx-auto max-w-[1600px] px-3 py-5 sm:px-7 sm:py-6"
+      <main className="mx-auto flex max-w-[1600px] flex-col px-3 py-5 sm:px-7 sm:py-6 min-[1180px]:[@media(min-height:32rem)]:project-viewport"
         onKeyDown={(event) => {
           if (event.key === "Escape" && panel && !cancellationDialog.current?.open) {
             event.preventDefault();
             closePanel();
           }
         }}>
-        <header className="mb-4 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
+        <header className="mb-4 flex shrink-0 flex-wrap items-end justify-between gap-x-5 gap-y-3">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">Weekly calendar</h1>
             <p className="mt-0.5 text-sm text-slate-600">
@@ -1002,9 +1002,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           )}
         </header>
 
-        <div className={loadState === "ready" ? "grid grid-cols-[minmax(0,1fr)] items-start gap-4 min-[1180px]:grid-cols-[minmax(0,1fr)_340px]" : ""}>
-          <section aria-label="Calendar workspace" className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 border-b border-slate-200 px-3 py-3 sm:px-4">
+        <div className={loadState === "ready" ? "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-4 min-[1180px]:grid-cols-[minmax(0,1fr)_340px] min-[1180px]:grid-rows-[minmax(0,1fr)]" : ""}>
+          <section aria-label="Calendar workspace" className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm min-[1180px]:max-h-full">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2.5 border-b border-slate-200 px-3 py-3 sm:px-4">
               <div role="group" aria-label="Week navigation" className="flex items-center gap-1">
                 <button type="button" aria-label="Previous week" className={`${secondaryButton} w-9 px-0`} disabled={savingMeeting}
                   onClick={() => changeWeek(shiftWeek(weekStart, -1))}>‹</button>
@@ -1068,13 +1068,13 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
             {loadState === "ready" && (
               <>
                 {!showFullDay && hasItemsOutsideWorkingHours && (
-                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:px-4">
+                  <p className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:px-4">
                     Some availability or meetings this week fall outside 8:00–22:00.
                     <button type="button" className="font-medium underline" onClick={() => setShowFullDay(true)}>Show full day</button>
                   </p>
                 )}
 
-                <div className="overflow-x-auto">
+                <div className="min-h-0 overflow-auto scroll-pt-8 min-[1180px]:overscroll-y-contain">
                   <CalendarTimeline
                     dates={dates} cells={cells} selected={selected} selectionMode={mode}
                     disabled={savingMeeting} selectionDisabled={selectionDisabled}
@@ -1095,7 +1095,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                 </div>
 
                 {mode === "availability" ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4">
                     <div className="min-w-0 text-sm">
                       {previewCandidate ? (
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1139,7 +1139,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                   </div>
                 ) : (
                   <form id="meeting-composer" aria-label="Propose a meeting"
-                    className="rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4"
+                    className="shrink-0 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4"
                     onSubmit={(event) => { event.preventDefault(); void saveMeeting(); }}>
                     <div className="flex flex-wrap items-end gap-2.5">
                       <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
@@ -1186,8 +1186,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
           </section>
 
           {loadState === "ready" && (
-            <aside aria-label="Calendar tools" className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
-              <div className="flex border-b border-slate-200 px-1.5" role="group" aria-label="Calendar tools">
+            <aside aria-label="Calendar tools" className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm min-[1180px]:max-h-full">
+              <div className="flex shrink-0 border-b border-slate-200 px-1.5" role="group" aria-label="Calendar tools">
                 {([
                   ["finder", "Find time", null],
                   ["meetings", "Meetings", meetingSlots.length],
@@ -1212,7 +1212,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                 ))}
               </div>
 
-              <section key={activeTab} id="calendar-panel" aria-labelledby="calendar-panel-title" className="p-4">
+              <section key={activeTab} id="calendar-panel" aria-labelledby="calendar-panel-title" tabIndex={0}
+                className="min-h-0 max-h-[65dvh] overflow-y-auto overscroll-y-contain rounded-b-xl p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 min-[1180px]:[@media(min-height:32rem)]:max-h-none">
                 <div className={panel?.kind === "day" ? "mb-3 flex items-center justify-between gap-3" : "sr-only"}>
                   <h3 ref={panelHeading} id="calendar-panel-title" tabIndex={-1} className="text-sm font-semibold focus:outline-none">
                     {panelTitle}
@@ -1383,7 +1384,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         </div>
 
         {loadState === "ready" && cancellationMessage && (
-          <p role="status" className="mt-2.5 text-sm text-emerald-700">{cancellationMessage}</p>
+          <p role="status" className="mt-2.5 shrink-0 text-sm text-emerald-700">{cancellationMessage}</p>
         )}
 
         <dialog ref={cancellationDialog} aria-labelledby="cancel-meeting-heading" aria-describedby="cancel-meeting-range"

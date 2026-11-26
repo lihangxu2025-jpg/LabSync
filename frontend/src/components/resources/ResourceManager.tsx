@@ -34,7 +34,7 @@ export default function ResourceManager({ projectId }: { projectId: string }) {
   const visible = useSelectedLayoutSegment() === "resources";
 
   return (
-    <main hidden={!visible} className="mx-auto max-w-[1600px] px-3 py-5 sm:px-7 sm:py-6">
+    <main hidden={!visible} className="mx-auto flex max-w-[1600px] flex-col px-3 py-5 sm:px-7 sm:py-6 [@media(min-height:30rem)]:project-viewport">
       <ResourceView projectId={projectId} visible={visible} />
     </main>
   );
@@ -458,7 +458,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   }
 
   const heading = (
-    <header className="mb-5 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
+    <header className="mb-5 flex shrink-0 flex-wrap items-end justify-between gap-x-5 gap-y-3">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Resources</h1>
         <p className="mt-0.5 text-sm text-slate-600">Experiments and the files your lab shares.</p>
@@ -514,31 +514,33 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     <>
       {heading}
 
-      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 min-[900px]:grid-cols-[240px_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] items-start gap-5 min-[900px]:grid-cols-[240px_minmax(0,1fr)] min-[900px]:grid-rows-[minmax(0,1fr)]">
         <nav aria-label="Filter by experiment"
-          className="flex gap-1.5 overflow-x-auto pb-1 min-[900px]:flex-col min-[900px]:gap-0.5 min-[900px]:overflow-visible min-[900px]:pb-0">
+          className="flex min-w-0 gap-1.5 overflow-x-auto pb-1 min-[900px]:max-h-full min-[900px]:flex-col min-[900px]:gap-0.5 min-[900px]:overflow-visible min-[900px]:pb-0">
           <ExperimentLink active={selectedExperiment === ""} label="All resources" badge="≡"
             badgeClass="bg-slate-100 text-slate-600" onSelect={() => selectExperiment("")} />
-          <div className="mt-4 mb-1 hidden items-center justify-between px-2.5 min-[900px]:flex">
+          <div className="mt-4 mb-1 hidden shrink-0 items-center justify-between px-2.5 min-[900px]:flex">
             <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Experiments</span>
             <button type="button" onClick={openNewExperiment} aria-label="New experiment" disabled={!hasLoaded}
               className="grid size-6 place-items-center rounded-md text-slate-500 enabled:hover:bg-slate-200/60 enabled:hover:text-slate-800 disabled:opacity-50">+</button>
           </div>
-          {experiments.map((experiment) => (
-            <ExperimentLink key={experiment.id} active={selectedExperiment === experiment.id} label={experiment.name}
-              badge={experimentInitials(experiment.name)} badgeClass={experimentColor(experiment.id)}
-              onSelect={() => selectExperiment(experiment.id)} />
-          ))}
-          {hasLoaded && experiments.length === 0 && (
-            <button type="button" onClick={openNewExperiment}
-              className="hidden px-2.5 py-1.5 text-left text-sm text-slate-500 hover:text-slate-800 min-[900px]:block">
-              Create your first experiment to group files.
-            </button>
-          )}
+          <div className="contents min-[900px]:flex min-[900px]:min-h-0 min-[900px]:flex-col min-[900px]:gap-0.5 min-[900px]:overflow-y-auto min-[900px]:overscroll-y-contain">
+            {experiments.map((experiment) => (
+              <ExperimentLink key={experiment.id} active={selectedExperiment === experiment.id} label={experiment.name}
+                badge={experimentInitials(experiment.name)} badgeClass={experimentColor(experiment.id)}
+                onSelect={() => selectExperiment(experiment.id)} />
+            ))}
+            {hasLoaded && experiments.length === 0 && (
+              <button type="button" onClick={openNewExperiment}
+                className="hidden px-2.5 py-1.5 text-left text-sm text-slate-500 hover:text-slate-800 min-[900px]:block">
+                Create your first experiment to group files.
+              </button>
+            )}
+          </div>
         </nav>
 
-        <section aria-labelledby="resource-list-title" className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
-          <div className="border-b border-slate-200 px-4 py-4 sm:px-5">
+        <section aria-labelledby="resource-list-title" className="flex max-h-full min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="shrink-0 border-b border-slate-200 px-4 py-4 sm:px-5">
             <h2 ref={resourceListTitleRef} id="resource-list-title" tabIndex={-1} className="text-lg font-semibold">
               {selected ? selected.name : "All resources"}
             </h2>
@@ -567,24 +569,25 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
             </div>
           </div>
 
-          {loading ? (
-            <p role="status" className="px-5 py-12 text-center text-sm text-slate-600">Loading resources...</p>
-          ) : resources.length === 0 ? (
-            <div className="px-5 py-14 text-center">
-              <div aria-hidden="true" className="mx-auto mb-4 grid size-14 place-items-center rounded-2xl bg-blue-50 text-2xl text-blue-600">↑</div>
-              <h3 className="font-semibold">{selected ? "No files in this experiment yet" : "Share your first file"}</h3>
-              <p className="mx-auto mt-1 max-w-sm text-sm text-slate-600">
-                Upload protocols, datasets, or images so everyone on the project works from the same version.
-              </p>
-              <div className="mt-5 flex flex-wrap justify-center gap-2">
-                <button type="button" className={primaryButton} onClick={openUpload}>Upload a file</button>
-                {!selected && <button type="button" className={secondaryButton} onClick={openNewExperiment}>Create experiment</button>}
+          <div role="region" aria-label="Resource files" tabIndex={0}
+            className="max-h-[65dvh] min-h-0 overflow-auto overscroll-contain rounded-b-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 [@media(min-height:30rem)]:max-h-none">
+            {loading ? (
+              <p role="status" className="px-5 py-12 text-center text-sm text-slate-600">Loading resources...</p>
+            ) : resources.length === 0 ? (
+              <div className="px-5 py-14 text-center">
+                <div aria-hidden="true" className="mx-auto mb-4 grid size-14 place-items-center rounded-2xl bg-blue-50 text-2xl text-blue-600">↑</div>
+                <h3 className="font-semibold">{selected ? "No files in this experiment yet" : "Share your first file"}</h3>
+                <p className="mx-auto mt-1 max-w-sm text-sm text-slate-600">
+                  Upload protocols, datasets, or images so everyone on the project works from the same version.
+                </p>
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
+                  <button type="button" className={primaryButton} onClick={openUpload}>Upload a file</button>
+                  {!selected && <button type="button" className={secondaryButton} onClick={openNewExperiment}>Create experiment</button>}
+                </div>
               </div>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
+            ) : (
               <table className="w-full min-w-[640px] text-sm">
-                <thead>
+                <thead className="sticky top-0 z-10 bg-white shadow-[0_1px_0_#e2e8f0]">
                   <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
                     <th scope="col" className="px-4 py-2.5 font-medium sm:px-5">Name</th>
                     <th scope="col" className="px-3 py-2.5 font-medium">Type</th>
@@ -653,8 +656,8 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
                   })}
                 </tbody>
               </table>
-            </div>
-          )}
+            )}
+          </div>
         </section>
       </div>
 
