@@ -114,17 +114,32 @@ export async function deleteStoredFile(objectKey: string): Promise<void> {
 /**
  * Copy a temporary upload to its permanent storage key.
  */
+/**
+ * Publish a staged upload. The destination has its own key, never signed for writes.
+ * A previous successful copy can be reused after a database transaction rollback.
+ *
+ * The S3 role needs s3:ListBucket on the bucket so HEAD of a missing destination
+ * returns 404 rather than an ambiguous 403. Genuine 403 errors are not ignored.
+ */
 export async function copyStoredFile(
   sourceKey: string,
   destinationKey: string,
 ): Promise<bigint> {
   const { client, bucket } = getStorageConfig();
+  const resourceId = destinationKey.split("/").at(-1);
 
   try {
-    await client.send(
+    const published = await client.send(
       new HeadObjectCommand({ Bucket: bucket, Key: destinationKey }),
     );
-    throw new Error("Published file already exists.");
+    if (
+      published.Metadata?.["labsync-resource-id"] === resourceId &&
+      published.ContentLength !== undefined
+    ) {
+      // Only the backend can write published keys. Preserve the exact published bytes on retry.
+      return BigInt(published.ContentLength);
+    }
+    throw new Error("Published file already exists without matching ownership metadata.");
   } catch (error) {
     if (
       !(error instanceof Error) ||
@@ -139,8 +154,7 @@ export async function copyStoredFile(
   const source = await client.send(
     new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }),
   );
-
-  if (!source.ETag || source.ContentLength === undefined) {
+  if (!source.ETag || source.ContentLength === undefined || !resourceId) {
     throw new Error("Uploaded file metadata is unavailable.");
   }
 
@@ -150,6 +164,8 @@ export async function copyStoredFile(
       CopySource: `${bucket}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`,
       CopySourceIfMatch: source.ETag,
       Key: destinationKey,
+      MetadataDirective: "REPLACE",
+      Metadata: { "labsync-resource-id": resourceId },
     }),
   );
 
