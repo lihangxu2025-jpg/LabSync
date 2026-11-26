@@ -243,6 +243,7 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   const [meetingSlots, setMeetingSlots] = useState<MeetingSlot[]>([]);
   const [calendarRefresh, setCalendarRefresh] = useState(0);
   const [checkingSession, setCheckingSession] = useState(false);
+  const [sessionCheckAttempt, setSessionCheckAttempt] = useState(0);
   const [availabilitySaveEvents] = useState(() => new AvailabilitySaveEvents());
   const [meetingDrafts, setMeetingDrafts] = useState<Record<string, MeetingDraft>>({});
   const [meetingSave, setMeetingSave] = useState<{ state: SaveState; message: string }>({ state: "idle", message: "" });
@@ -539,6 +540,36 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     return () => controller.abort();
   }, [loadCalendar, loadState, visible]);
 
+  useEffect(() => {
+    if (!visible || loadState !== "ready" || !checkingSession) return;
+    const controller = new AbortController();
+    const isCurrentCheck = () => !controller.signal.aborted && wasVisible.current;
+    // A verified session can submit drafts while the shared week is unavailable.
+    // 会话复核成功后，即使共享周历暂时无法读取，也可以提交草稿。
+    async function verifySession() {
+      try {
+        const userId = await readCalendarUser(controller.signal);
+        if (!isCurrentCheck()) return;
+        if (currentUserId !== userId) {
+          discardCalendarSession();
+          setLoadState("loading");
+          return;
+        }
+        setCheckingSession(false);
+      } catch (error) {
+        if (isCurrentCheck() && error instanceof CalendarAccessError) showAccessIssue(error.issue);
+      }
+    }
+
+    const retrySession = () => setSessionCheckAttempt((attempt) => attempt + 1);
+    void verifySession();
+    window.addEventListener("online", retrySession);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", retrySession);
+    };
+  }, [checkingSession, currentUserId, discardCalendarSession, loadState, sessionCheckAttempt, showAccessIssue, visible]);
+
   /**
    * Reread the current week after a live change, a reconnect, or this user's meeting write.
    * Other members' saved availability, reply status, and meetings update; this user's unsaved grid edits stay.
@@ -558,16 +589,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       if (!result.ok) return false;
       const calendar = result.payload;
       if (calendar.timeZone !== TIME_ZONE) return false;
-      if (checkingSession) {
-        const userId = await readCalendarUser(signal);
-        if (!isCurrentView()) return false;
-        if (currentUserId !== userId) {
-          discardCalendarSession();
-          setLoadState("loading");
-          return false;
-        }
-        setCheckingSession(false);
-      }
       if (!applySharedWeek(sequence, calendar)) return true;
       const previousSaved = ownSavedCells.current;
       const saved = cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === currentUserId));
@@ -578,11 +599,10 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       // 与已保存内容不同的选择是草稿，不清除也不自动提交。
       setSelected((current) => sameCells(current, previousSaved) ? new Set(saved) : current);
       return true;
-    } catch (error) {
-      if (isCurrentView() && error instanceof CalendarAccessError) showAccessIssue(error.issue);
+    } catch {
       return false;
     }
-  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, checkingSession, currentUserId, discardCalendarSession, showAccessIssue]);
+  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, currentUserId, showAccessIssue]);
 
   useEffect(() => {
     if (!visible || !currentUserId) return;
@@ -610,7 +630,7 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   }, [availabilitySaveEvents, currentUserId, projectPath, visible]);
 
   useEffect(() => {
-    if (!visible || loadState !== "ready" || savingDraft || calendarRefresh === completedCalendarRefresh.current) return;
+    if (!visible || loadState !== "ready" || checkingSession || savingDraft || calendarRefresh === completedCalendarRefresh.current) return;
     const controller = new AbortController();
     // Defer peer updates during a save and retry any read interrupted by that save.
     // 保存期间暂缓其他窗口的更新，保存结束后补读被打断的请求。
@@ -618,7 +638,7 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       if (refreshed && !controller.signal.aborted) completedCalendarRefresh.current = calendarRefresh;
     });
     return () => controller.abort();
-  }, [loadState, savingDraft, calendarRefresh, refreshCalendar, visible]);
+  }, [loadState, checkingSession, savingDraft, calendarRefresh, refreshCalendar, visible]);
 
   useEffect(() => {
     if (loadState !== "ready" || visibleMemberIds === null) {
@@ -873,7 +893,7 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
 
   function canWriteCalendar() {
     if (!checkingSession) return true;
-    setCalendarRefresh((revision) => revision + 1);
+    setSessionCheckAttempt((attempt) => attempt + 1);
     return false;
   }
 

@@ -50,6 +50,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const [refreshFailed, setRefreshFailed] = useState(false);
   const loadedResourcePath = useRef<string | null>(null);
   const loadedExperimentsVisit = useRef(-1);
+  const experimentWriteRevision = useRef(0);
   const initialReadFinished = useRef(false);
   const wasVisible = useRef(visible);
   // 401 and 403 get their own messages; other failures keep the generic one.
@@ -132,6 +133,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     const resourcePath = `${base}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`;
     const refreshing = loadedResourcePath.current === resourcePath;
     const loadExperiments = !refreshing || loadedExperimentsVisit.current !== visit;
+    const experimentReadRevision = experimentWriteRevision.current;
     const options = { signal: controller.signal, cache: "no-store" } as const;
 
     async function loadData() {
@@ -168,7 +170,9 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
         if (!controller.signal.aborted) {
           loadedResourcePath.current = resourcePath;
-          if (experimentsData) {
+          // A list read started before a confirmed create may omit the new experiment.
+          // 创建确认前发出的列表请求可能缺少新实验。
+          if (experimentsData && experimentReadRevision === experimentWriteRevision.current) {
             loadedExperimentsVisit.current = visit;
             setExperiments(experimentsData.experiments);
           }
@@ -244,8 +248,9 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         throw new Error("Failed to create experiment.");
       }
 
-      const data: { experiment: Experiment } = await response.json();
-      setExperiments((current) => [data.experiment, ...current]);
+      const { experiment } = (await response.json()) as { experiment: Experiment };
+      experimentWriteRevision.current += 1;
+      setExperiments((current) => [experiment, ...current.filter(({ id }) => id !== experiment.id)]);
       setName("");
       setDescription("");
       experimentDialogRef.current?.close();
