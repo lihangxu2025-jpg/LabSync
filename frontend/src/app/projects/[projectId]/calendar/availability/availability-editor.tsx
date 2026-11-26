@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams, useSelectedLayoutSegments } from "next/navigation";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   buildTorontoWeekGrid, calendarCellMinutes as CELL_MINUTES, calendarCellsPerDay as CELLS_PER_DAY,
   calendarDaysPerWeek as DAYS_PER_WEEK, calendarTimeLabel as timeLabel, calendarTimeZone as TIME_ZONE,
@@ -15,13 +15,23 @@ import { isRetryableCalendarStatus, readCalendarUpdate } from "@/lib/calendar-re
 import { recoverCandidateInvitees, type CandidateErrorResponse } from "@/lib/candidate-view";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 import CalendarTimeline from "./calendar-timeline";
+import styles from "./calendar-timeline.module.css";
 
 const DURATIONS = [30, 60, 90] as const;
 const cellMilliseconds = CELL_MINUTES * 60_000;
 const savingNoticeDelayMs = 250;
-const secondaryButton = "min-h-9 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
-const primaryButton = "min-h-9 rounded-md bg-blue-700 px-3.5 py-1.5 text-sm font-semibold text-white enabled:hover:bg-blue-800 disabled:opacity-50";
-const field = "min-h-9 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal";
+// Half-hour slots shown by default (8:00–22:00) and in the full-day view.
+// 默认显示的半小时格范围（8:00–22:00）以及全天视图的范围。
+const WORKING_SLOTS = { start: 16, end: 44 };
+const FULL_DAY_SLOTS = { start: 0, end: CELLS_PER_DAY };
+const secondaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
+const primaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-sm font-medium text-white enabled:hover:bg-blue-700 disabled:opacity-50";
+const field = "min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-normal";
+const calendarFooter = "shrink-0 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4 min-[1180px]:[@media(min-height:32rem)]:min-h-[4.75rem]";
+const chip = "rounded-full border px-3 py-1 text-xs font-medium disabled:opacity-50";
+const chipOn = "border-blue-200 bg-blue-50 text-blue-800";
+const chipOff = "border-slate-300 bg-white text-slate-600 enabled:hover:bg-slate-50";
+const textLink = "rounded py-1 text-sm font-medium text-blue-700 enabled:hover:underline disabled:opacity-50";
 const timeSlots = Array.from({ length: CELLS_PER_DAY + 1 }, (_, index) => index);
 
 type Duration = (typeof DURATIONS)[number];
@@ -73,6 +83,18 @@ class CalendarAccessError extends Error {
 function accessIssueOf(error: unknown): AccessIssue | null {
   return error instanceof CalendarAccessError || error instanceof ProjectAccessError ? error.issue : null;
 }
+
+async function readCalendarUser(signal: AbortSignal) {
+  const response = await fetch("/api/auth/get-session", { cache: "no-store", signal });
+  if (response.status === 401 || response.status === 403) {
+    throw new CalendarAccessError(response.status === 401 ? "unauthorized" : "forbidden");
+  }
+  if (!response.ok) throw new Error(responseMessage(response.status, "Could not read your session."));
+  const session = (await response.json()) as SessionResponse | null;
+  if (!session?.user?.id) throw new CalendarAccessError("unauthorized");
+  return session.user.id;
+}
+
 const emptyMeetingDraft: MeetingDraft = { startsAt: { input: "", iso: null }, endsAt: { input: "", iso: null } };
 
 function draftFromRange({ startsAt, endsAt }: TimeRange): MeetingDraft {
@@ -154,7 +176,7 @@ function DayAvailabilityForm({ cells, disabled, onApply }: {
   const [end, setEnd] = useState(20);
   const unavailable = cells.slice(start, end).some(({ editable }) => !editable);
   return (
-    <div className="space-y-3 px-4 pb-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap gap-3">
         <label className="grid gap-1 text-sm font-medium">Start
           <select className={field} value={start} disabled={disabled} onChange={(event) => {
@@ -186,23 +208,33 @@ function DayAvailabilityForm({ cells, disabled, onApply }: {
  * Change ?weekStart= in place. Pass null as in the Next.js docs so useSearchParams picks up the change.
  * 原地修改 ?weekStart=。按 Next.js 文档传入 null，useSearchParams 才会同步这次变化。
  */
-function replaceWeekInUrl(weekStart: string) {
+function replaceWeekInUrl(projectId: string, weekStart: string) {
   const url = new URL(window.location.href);
+  if (url.pathname !== `/projects/${encodeURIComponent(projectId)}/calendar/availability`) return;
   url.searchParams.set("weekStart", weekStart);
   window.history.replaceState(null, "", url);
 }
 
-export default function AvailabilityEditor({ projectId }: { projectId: string }) {
-  // The URL decides the week, as on the results page: week buttons, links within the project, and
-  // back/forward all change ?weekStart=, and the calendar follows without being remounted.
-  // A missing or invalid value shows the Toronto week current when the page opened.
-  // 与候选结果页一样由 URL 决定周次：周次按钮、项目内链接以及前进后退都会修改 ?weekStart=，周历随之更新而无需重新挂载。
-  // 缺少或无效时显示页面打开时的多伦多本周。
+export default function ProjectCalendar({ projectId }: { projectId: string }) {
+  const [section, page] = useSelectedLayoutSegments();
+  const visible = section === "calendar" && page === "availability";
+  const [visited, setVisited] = useState(visible);
+  if (visible && !visited) setVisited(true);
+
+  return visible || visited ? <AvailabilityEditor projectId={projectId} visible={visible} /> : null;
+}
+
+function AvailabilityEditor({ projectId, visible }: { projectId: string; visible: boolean }) {
   const searchParams = useSearchParams();
-  const urlWeekStart = parseMonday(searchParams.get("weekStart"));
-  const [defaultWeekStart] = useState(currentTorontoMonday);
-  const weekStart = urlWeekStart ?? defaultWeekStart;
+  // Explicit calendar links choose their week. A return through the Calendar tab restores the last week.
+  // 周历链接指定的周次优先，从 Calendar 标签返回则恢复上次的周次。
+  const urlWeekStart = visible ? parseMonday(searchParams.get("weekStart")) : null;
+  const [shownWeekStart, setShownWeekStart] = useState(() => urlWeekStart ?? currentTorontoMonday());
+  const weekStart = urlWeekStart ?? shownWeekStart;
   const [mode, setMode] = useState<CalendarMode>("availability");
+  const [showFullDay, setShowFullDay] = useState(false);
+  // The side panel shows Find time whenever no other view is open.
+  // 侧边面板在没有打开其他视图时显示 Find time。
   const [panel, setPanel] = useState<CalendarPanel | null>(null);
   const [previewRange, setPreviewRange] = useState<TimeRange | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -210,6 +242,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [availability, setAvailability] = useState<CalendarInterval[]>([]);
   const [meetingSlots, setMeetingSlots] = useState<MeetingSlot[]>([]);
   const [calendarRefresh, setCalendarRefresh] = useState(0);
+  const [checkingSession, setCheckingSession] = useState(false);
+  const [sessionCheckAttempt, setSessionCheckAttempt] = useState(0);
   const [availabilitySaveEvents] = useState(() => new AvailabilitySaveEvents());
   const [meetingDrafts, setMeetingDrafts] = useState<Record<string, MeetingDraft>>({});
   const [meetingSave, setMeetingSave] = useState<{ state: SaveState; message: string }>({ state: "idle", message: "" });
@@ -222,6 +256,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [hasFullAttendance, setHasFullAttendance] = useState(false);
   const [candidateState, setCandidateState] = useState<CandidateState>("idle");
   const [candidateMessage, setCandidateMessage] = useState("");
+  const [candidateResultsHeight, setCandidateResultsHeight] = useState(0);
   const [calendarRevision, setCalendarRevision] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -231,17 +266,23 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   // Reset per-week UI during render when the URL moves to another week, so no frame shows the
   // previous week's panel or messages with the new week's heading.
   // URL 切换到另一周时在渲染阶段重置按周的界面状态，避免新周标题旁出现上一周的面板或提示。
-  const [shownWeekStart, setShownWeekStart] = useState(weekStart);
   if (shownWeekStart !== weekStart) {
     setShownWeekStart(weekStart);
     setPanel(null);
     setPreviewRange(null);
     setMeetingSave({ state: "idle", message: "" });
+    setCancellation(null);
     setCancellationMessage("");
+    setCandidateResultsHeight(0);
     setLoadState("loading");
   }
+  const wasVisible = useRef(visible);
   const drag = useRef<CalendarDrag | null>(null);
+  const panelContent = useRef<HTMLElement>(null);
+  const panelScrollPositions = useRef(new Map<string, number>());
+  const panelScrollWeek = useRef(weekStart);
   const panelHeading = useRef<HTMLHeadingElement>(null);
+  const candidateResultsSection = useRef<HTMLElement>(null);
   const panelTrigger = useRef<HTMLButtonElement | null>(null);
   const meetingsButton = useRef<HTMLButtonElement>(null);
   const meetingStartInput = useRef<HTMLInputElement>(null);
@@ -264,6 +305,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const activeViewKey = `${projectId}|${weekStart}`;
   const activeViewKeyRef = useRef(activeViewKey);
   activeViewKeyRef.current = activeViewKey;
+  const loadedUserId = useRef("");
   const weekStartRef = useRef(weekStart);
   weekStartRef.current = weekStart;
   const visibleMemberIdsRef = useRef(visibleMemberIds);
@@ -288,11 +330,59 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const saving = savingAvailability || savingMeeting;
   const selectionDisabled = savingMeeting || (mode === "availability" && savingAvailability);
   const cancellationRange = cancellation && formatMeetingRange(cancellation.meeting.startsAt, cancellation.meeting.endsAt);
-  const finderOpen = panel?.kind === "finder";
-  const membersOpen = panel?.kind === "members";
+  const activeTab = panel?.kind ?? "finder";
+  const panelScrollKey = panel?.kind === "meetings" && panel.meetingIds
+    ? `meetings:${panel.meetingIds.join(",")}`
+    : activeTab;
+  const finderOpen = activeTab === "finder";
+  const candidateQuery = useMemo(() => new URLSearchParams({
+    weekStart,
+    durationMinutes: String(duration),
+    userIds: [...(visibleMemberIds ?? [])].sort().join(","),
+    limit: "5",
+  }).toString(), [duration, visibleMemberIds, weekStart]);
+  const candidateResultsCurrent = candidateState === "ready" && candidateQueryLoaded.current === candidateQuery;
+  const candidateLoading = Boolean(visibleMemberIds?.length) && candidateState !== "error" && !candidateResultsCurrent;
+  const visibleSlots = showFullDay ? FULL_DAY_SLOTS : WORKING_SLOTS;
   const previewCandidate = useMemo(() => previewRange && visibleMemberIds?.length
     ? previewAttendance(previewRange, visibleMemberIds, availability)
     : null, [previewRange, visibleMemberIds, availability]);
+
+  useLayoutEffect(() => {
+    if (wasVisible.current === visible) return;
+    wasVisible.current = visible;
+    if (visible) {
+      if (loadState === "ready") setCalendarRefresh((revision) => revision + 1);
+      if (loadState === "error") setLoadState("loading");
+    } else {
+      // Recheck the session before submitting a retained draft on the next visit.
+      // 下次返回时先复核会话，再允许提交保留的草稿。
+      setCheckingSession(true);
+      drag.current = null;
+      setCancellation((current) => current?.pending ? current : null);
+    }
+  }, [loadState, visible]);
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    if (panelScrollWeek.current !== weekStart) {
+      panelScrollPositions.current.clear();
+      panelScrollWeek.current = weekStart;
+    }
+    if (panelContent.current) panelContent.current.scrollTop = panelScrollPositions.current.get(panelScrollKey) ?? 0;
+  }, [loadState, panelScrollKey, visible, weekStart]);
+
+  useLayoutEffect(() => {
+    const section = candidateResultsSection.current;
+    if (!visible || !section || !finderOpen || !candidateResultsCurrent) return;
+    // Retain the result area's height while different filters are loading.
+    // 请求不同筛选条件时保留候选结果区的高度，避免滚动位置被截断。
+    const rememberHeight = () => setCandidateResultsHeight(section.offsetHeight);
+    rememberHeight();
+    const observer = new ResizeObserver(rememberHeight);
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, [finderOpen, candidateResultsCurrent, visible]);
 
   useEffect(() => {
     if (panel) panelHeading.current?.focus({ preventScroll: true });
@@ -304,11 +394,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     return () => window.clearTimeout(timer);
   }, [savingDraft]);
 
-  // Write the default week into a URL that has none or an invalid one, so reloads and sign-in links keep it.
-  // URL 缺少周次或周次无效时写入默认周次，刷新页面或登录返回时仍是同一周。
+  // Keep the displayed week in the URL so reloads and sign-in links return to it.
+  // 把当前周次写入 URL，刷新页面或登录返回时仍是同一周。
   useEffect(() => {
-    if (urlWeekStart === null) replaceWeekInUrl(weekStart);
-  }, [urlWeekStart, weekStart]);
+    if (visible && urlWeekStart === null) replaceWeekInUrl(projectId, weekStart);
+  }, [projectId, urlWeekStart, visible, weekStart]);
 
   // A drag in progress belongs to the week it started in.
   // 进行中的拖选只属于开始时的那一周。
@@ -316,10 +406,12 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     drag.current = null;
   }, [weekStart]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = cancellationDialog.current;
-    if (cancellation && dialog && !dialog.open) dialog.showModal();
-  }, [cancellation]);
+    if (!dialog) return;
+    if (visible && cancellation && !dialog.open) dialog.showModal();
+    if ((!visible || !cancellation) && dialog.open) dialog.close();
+  }, [cancellation, visible]);
 
   /**
    * Apply the shared parts of a week read: meetings, roster with reply status, and everyone's saved availability.
@@ -347,65 +439,76 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     return true;
   }, []);
 
-  /**
-   * Leave the loaded calendar when the session or membership is gone: hide it, drop names and
-   * availability from the old session, and show the access message (with Sign in for 401).
-   * 会话或成员资格失效时退出已加载的周历：隐藏周历，清除旧会话的姓名和空闲数据，并显示访问提示（401 时提供 Sign in）。
-   */
-  const showAccessIssue = useCallback((issue: AccessIssue) => {
+  const clearCalendarSession = useCallback(() => {
     drag.current = null;
     cancellationDialog.current?.close();
-    const sequence = ++calendarReads.current.started;
-    calendarReads.current.applied = sequence;
-    calendarReads.current.latestLoad = sequence;
+    panelScrollPositions.current.clear();
     setCancellation(null);
     setPanel(null);
     setPreviewRange(null);
-    setCurrentUserId("");
+    setMode("availability");
+    setShowFullDay(false);
+    setDuration(60);
     setMembers([]);
+    setVisibleMemberIds(null);
     setAvailability([]);
     setMeetingSlots([]);
     setSelected(new Set());
     ownSavedCells.current = new Set();
     candidateQueryLoaded.current = null;
+    setCandidateResultsHeight(0);
     setCandidates([]);
     setHasFullAttendance(false);
     setCandidateState("idle");
+    setCandidateMessage("");
     setSaveState("idle");
+    setMeetingDrafts({});
     setMeetingSave({ state: "idle", message: "" });
     setCancellationMessage("");
+  }, []);
+
+  const discardCalendarSession = useCallback(() => {
+    const sequence = ++calendarReads.current.started;
+    calendarReads.current.applied = sequence;
+    calendarReads.current.latestLoad = sequence;
+    clearCalendarSession();
+    loadedUserId.current = "";
+    setCurrentUserId("");
+  }, [clearCalendarSession]);
+
+  const showAccessIssue = useCallback((issue: AccessIssue) => {
+    discardCalendarSession();
+    setCheckingSession(false);
     setAccessIssue(issue);
     setMessage(new CalendarAccessError(issue).message);
     setLoadState("error");
-  }, []);
+  }, [discardCalendarSession]);
 
-  const loadCalendar = useCallback(async (signal?: AbortSignal) => {
+  const loadCalendar = useCallback(async (signal: AbortSignal) => {
     const sequence = ++calendarReads.current.started;
     calendarReads.current.latestLoad = sequence;
-    const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === activeViewKey;
-    setLoadState("loading");
+    const isCurrentView = () => !signal.aborted && activeViewKeyRef.current === activeViewKey;
     setSaveState("idle");
     setMessage("");
     try {
-      const [sessionResponse, calendarResponse] = await Promise.all([
-        fetch("/api/auth/get-session", { cache: "no-store", signal }),
+      const [userId, calendarResponse] = await Promise.all([
+        readCalendarUser(signal),
         fetch(calendarWeekPath, { cache: "no-store", signal }),
       ]);
-      if (!sessionResponse.ok) throw new Error(responseMessage(sessionResponse.status, "Could not read your session."));
       if (calendarResponse.status === 401) throw new CalendarAccessError("unauthorized");
       if (calendarResponse.status === 403) throw new CalendarAccessError("forbidden");
       if (!calendarResponse.ok) {
         throw new Error(responseMessage(calendarResponse.status, "Could not load this week's calendar."));
       }
 
-      const session = (await sessionResponse.json()) as SessionResponse | null;
       const calendar = (await calendarResponse.json()) as CalendarResponse;
-      const userId = session?.user?.id;
-      if (!userId) throw new CalendarAccessError("unauthorized");
       if (calendar.timeZone !== TIME_ZONE) throw new Error(`Unsupported calendar time zone: ${calendar.timeZone}`);
       if (!isCurrentView()) return;
 
+      if (loadedUserId.current && loadedUserId.current !== userId) clearCalendarSession();
+      loadedUserId.current = userId;
       setCurrentUserId(userId);
+      setCheckingSession(false);
       // A full load (opening a week or retrying) resets the grid to what is saved.
       // If a newer live read already applied, keep its shared data and its copy of this user's saved cells.
       // 完整加载（打开某周或重试）会把网格重置为已保存的内容。
@@ -428,13 +531,44 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setLoadState("error");
       setMessage(detail);
     }
-  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, showAccessIssue]);
+  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, clearCalendarSession, showAccessIssue]);
 
   useEffect(() => {
+    if (!visible || loadState !== "loading") return;
     const controller = new AbortController();
     void loadCalendar(controller.signal);
     return () => controller.abort();
-  }, [loadCalendar]);
+  }, [loadCalendar, loadState, visible]);
+
+  useEffect(() => {
+    if (!visible || loadState !== "ready" || !checkingSession) return;
+    const controller = new AbortController();
+    const isCurrentCheck = () => !controller.signal.aborted && wasVisible.current;
+    // A verified session can submit drafts while the shared week is unavailable.
+    // 会话复核成功后，即使共享周历暂时无法读取，也可以提交草稿。
+    async function verifySession() {
+      try {
+        const userId = await readCalendarUser(controller.signal);
+        if (!isCurrentCheck()) return;
+        if (currentUserId !== userId) {
+          discardCalendarSession();
+          setLoadState("loading");
+          return;
+        }
+        setCheckingSession(false);
+      } catch (error) {
+        if (isCurrentCheck() && error instanceof CalendarAccessError) showAccessIssue(error.issue);
+      }
+    }
+
+    const retrySession = () => setSessionCheckAttempt((attempt) => attempt + 1);
+    void verifySession();
+    window.addEventListener("online", retrySession);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", retrySession);
+    };
+  }, [checkingSession, currentUserId, discardCalendarSession, loadState, sessionCheckAttempt, showAccessIssue, visible]);
 
   /**
    * Reread the current week after a live change, a reconnect, or this user's meeting write.
@@ -471,7 +605,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, currentUserId, showAccessIssue]);
 
   useEffect(() => {
-    if (!currentUserId) return;
+    if (!visible || !currentUserId) return;
     const clientId = calendarClientId.current ??= createCalendarEventId();
     const stream = new EventSource(`${projectPath}/events?clientId=${clientId}`);
     const requestRefresh = () => setCalendarRefresh((current) => current + 1);
@@ -493,10 +627,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       stream.close();
       window.removeEventListener("online", requestRefresh);
     };
-  }, [availabilitySaveEvents, currentUserId, projectPath]);
+  }, [availabilitySaveEvents, currentUserId, projectPath, visible]);
 
   useEffect(() => {
-    if (loadState !== "ready" || savingDraft || calendarRefresh === completedCalendarRefresh.current) return;
+    if (!visible || loadState !== "ready" || checkingSession || savingDraft || calendarRefresh === completedCalendarRefresh.current) return;
     const controller = new AbortController();
     // Defer peer updates during a save and retry any read interrupted by that save.
     // 保存期间暂缓其他窗口的更新，保存结束后补读被打断的请求。
@@ -504,15 +638,16 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       if (refreshed && !controller.signal.aborted) completedCalendarRefresh.current = calendarRefresh;
     });
     return () => controller.abort();
-  }, [loadState, savingDraft, calendarRefresh, refreshCalendar]);
+  }, [loadState, checkingSession, savingDraft, calendarRefresh, refreshCalendar, visible]);
 
   useEffect(() => {
-    // Results kept while the finder was closed may be stale, so reopening shows the loading state again.
-    // 查找面板关闭期间保留的结果可能已过期，重新打开时再次显示加载状态。
-    if (!finderOpen || loadState !== "ready" || visibleMemberIds === null) {
+    if (loadState !== "ready" || visibleMemberIds === null) {
       candidateQueryLoaded.current = null;
       return;
     }
+    // Reopening Find time keeps the results for matching filters while the API is checked again.
+    // 重新打开 Find time 时，保留与当前筛选匹配的结果，并在后台重新读取。
+    if (!visible || !finderOpen || checkingSession) return;
     if (visibleMemberIds.length === 0) {
       candidateQueryLoaded.current = null;
       setCandidateState("idle");
@@ -523,18 +658,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     }
 
     const controller = new AbortController();
-    const query = new URLSearchParams({
-      weekStart,
-      durationMinutes: String(duration),
-      userIds: [...visibleMemberIds].sort().join(","),
-      limit: "5",
-    });
-    const queryKey = query.toString();
     // A live refresh of the same week, length, and members keeps the current list until the new one arrives.
     // A changed filter shows the loading state, and aborting the previous request keeps its result off screen.
     // 同一周、时长和成员的实时刷新在新结果到达前保留当前列表。
     // 筛选变化时显示加载状态；上一次请求会被取消，其结果不会显示。
-    const hasResults = candidateQueryLoaded.current === queryKey;
+    const hasResults = candidateQueryLoaded.current === candidateQuery;
     if (!hasResults) {
       candidateQueryLoaded.current = null;
       setCandidateState("loading");
@@ -547,7 +675,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setCandidateState("error");
       setCandidateMessage(message);
     };
-    readCalendarUpdate<CandidatesResponse>(`${calendarPath}/candidates?${query}`, controller.signal).then((result) => {
+    readCalendarUpdate<CandidatesResponse>(`${calendarPath}/candidates?${candidateQuery}`, controller.signal).then((result) => {
       if (controller.signal.aborted) return null;
       // This read has no origin check, so 403 always means the membership is gone.
       // 该读取接口不做来源校验，因此 403 只表示成员资格已失效。
@@ -570,7 +698,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       return null;
     }).then((payload) => {
       if (!payload || controller.signal.aborted) return;
-      candidateQueryLoaded.current = queryKey;
+      candidateQueryLoaded.current = candidateQuery;
       setCandidates(payload.candidates);
       setHasFullAttendance(payload.hasFullAttendance);
       setCandidateState("ready");
@@ -586,9 +714,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       else showCandidateError(message);
     });
     return () => controller.abort();
-  }, [calendarPath, calendarRevision, duration, finderOpen, loadState, showAccessIssue, visibleMemberIds, weekStart]);
+  }, [calendarPath, calendarRevision, candidateQuery, checkingSession, finderOpen, loadState, showAccessIssue, visible, visibleMemberIds]);
 
   useEffect(() => {
+    if (!visible) return;
     const stopDragging = () => { drag.current = null; };
     window.addEventListener("pointerup", stopDragging);
     window.addEventListener("pointercancel", stopDragging);
@@ -596,7 +725,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       window.removeEventListener("pointerup", stopDragging);
       window.removeEventListener("pointercancel", stopDragging);
     };
-  }, []);
+  }, [visible]);
 
   const otherAvailabilityByCell = useMemo(() => {
     const result = new Map<number, CalendarMember[]>();
@@ -631,10 +760,26 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     return result;
   }, [cells, meetingSlots]);
 
+  // Whether anything on the grid falls outside 8:00–22:00, so the working-hours view can say so.
+  // 网格中是否有内容落在 8:00–22:00 之外，用于在工作时段视图中提示。
+  const hasItemsOutsideWorkingHours = useMemo(() => {
+    const draftRange = mode === "meeting" && draftStart < draftEnd ? { start: draftStart, end: draftEnd } : null;
+    const previewRange = previewCandidate
+      ? { start: Date.parse(previewCandidate.startsAt), end: Date.parse(previewCandidate.endsAt) }
+      : null;
+    return cells.some(({ ranges }, index) => {
+      const slot = index % CELLS_PER_DAY;
+      if (slot >= WORKING_SLOTS.start && slot < WORKING_SLOTS.end) return false;
+      return ranges.some((range) => selected.has(range.start)
+        || [draftRange, previewRange].some((item) => item !== null && item.start < range.end && item.end > range.start))
+        || otherAvailabilityByCell.has(index) || meetingsByCell.has(index);
+    });
+  }, [cells, draftEnd, draftStart, meetingsByCell, mode, otherAvailabilityByCell, previewCandidate, selected]);
+
   function changeWeek(nextWeek: string) {
     if (nextWeek === weekStart) return;
     drag.current = null;
-    replaceWeekInUrl(nextWeek);
+    replaceWeekInUrl(projectId, nextWeek);
   }
 
   function updateMeetingDraft(nextDraft: MeetingDraft) {
@@ -660,12 +805,17 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     });
   }
 
-  function useCandidate(candidate: TimeRange) {
-    setPanel(null);
+  function changeMode(next: CalendarMode) {
+    drag.current = null;
+    if (panel?.kind === "day") setPanel(null);
     setPreviewRange(null);
-    setMode("meeting");
+    setMode(next);
+  }
+
+  function useCandidate(candidate: TimeRange) {
+    changeMode("meeting");
     updateMeetingDraft(draftFromRange(candidate));
-    requestAnimationFrame(() => meetingStartInput.current?.focus());
+    requestAnimationFrame(() => meetingStartInput.current?.focus({ preventScroll: true }));
   }
 
   function openPanel(next: CalendarPanel, trigger: HTMLButtonElement) {
@@ -741,8 +891,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     updateVisibleMembers(ids.includes(userId) ? ids.filter((id) => id !== userId) : [...ids, userId]);
   }
 
+  function canWriteCalendar() {
+    if (!checkingSession) return true;
+    setSessionCheckAttempt((attempt) => attempt + 1);
+    return false;
+  }
+
   async function saveAvailability() {
-    if (saving || !currentUserId) return;
+    if (saving || !currentUserId || !canWriteCalendar()) return;
     const savedView = { key: activeViewKey, load: calendarReads.current.latestLoad };
     const saveAction = (outcome: "saved" | "failed") => availabilitySaveAction(savedView, {
       key: activeViewKeyRef.current, load: calendarReads.current.latestLoad,
@@ -811,7 +967,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }
 
   async function saveMeeting() {
-    if (saving || meetingSaveInFlight.current || !validMeetingRange) return;
+    if (saving || meetingSaveInFlight.current || !validMeetingRange || !canWriteCalendar()) return;
     meetingSaveInFlight.current = true;
     const saveLoad = calendarReads.current.latestLoad;
     const isCurrentSave = () => activeViewKeyRef.current === activeViewKey && calendarReads.current.latestLoad === saveLoad;
@@ -866,9 +1022,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   }
 
   async function cancelMeeting() {
-    if (saving || !cancellation) return;
+    if (saving || !cancellation || !canWriteCalendar()) return;
     const { meeting } = cancellation;
-    const cancelViewKey = activeViewKey;
+    const cancelLoad = calendarReads.current.latestLoad;
+    const isCurrentCancellation = () => activeViewKeyRef.current === activeViewKey && calendarReads.current.latestLoad === cancelLoad;
     setCancellation({ meeting, pending: true });
 
     try {
@@ -880,7 +1037,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error ?? "Could not cancel the proposed meeting.");
       }
-      if (activeViewKeyRef.current !== cancelViewKey) return;
+      if (!isCurrentCancellation()) return;
       calendarReads.current.applied = ++calendarReads.current.started;
       setMeetingSlots((current) => current.filter(({ id }) => id !== meeting.id));
       dismissCancellation();
@@ -890,10 +1047,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setCancellationMessage("Proposed meeting cancelled.");
       setCalendarRefresh((revision) => revision + 1);
     } catch (error) {
+      if (!isCurrentCancellation()) return;
       const issue = accessIssueOf(error);
-      if (activeViewKeyRef.current === cancelViewKey && issue) {
+      if (issue) {
         showAccessIssue(issue);
-      } else if (activeViewKeyRef.current === cancelViewKey) {
+      } else {
         setCancellation({
           meeting,
           pending: false,
@@ -920,387 +1078,473 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const shownMeetings = panel?.kind === "meetings" && panel.meetingIds
     ? meetingSlots.filter(({ id }) => panel.meetingIds?.includes(id))
     : meetingSlots;
+  const hasUnsavedEdits = !sameCells(selected, ownSavedCells.current);
+  const panelTitle = activeTab === "finder" ? "Find time"
+    : activeTab === "members" ? "Members"
+    : activeTab === "meetings" ? "Proposed meetings"
+    : panel?.kind === "day" ? "Edit availability · " + dates[panel.day] : "";
+
+  /**
+   * Show a suggested time on the grid, switching to the full day when it falls outside 8:00–22:00.
+   * 在网格上预览推荐时段；时段在 8:00–22:00 之外时切换到全天视图。
+   */
+  function previewTime(candidate: Candidate) {
+    const start = Date.parse(candidate.startsAt);
+    const end = Date.parse(candidate.endsAt);
+    const outside = cells.some(({ ranges }, index) => {
+      const slot = index % CELLS_PER_DAY;
+      return (slot < WORKING_SLOTS.start || slot >= WORKING_SLOTS.end)
+        && ranges.some((range) => start < range.end && end > range.start);
+    });
+    if (outside) setShowFullDay(true);
+    setMode("availability");
+    setPreviewRange({ startsAt: candidate.startsAt, endsAt: candidate.endsAt });
+    if (panel) closePanel();
+  }
 
   return (
-    <main className="mx-auto max-w-[1600px] px-3 py-4 sm:px-6 sm:py-5"
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && panel && !cancellationDialog.current?.open) {
-          event.preventDefault();
-          closePanel();
-        }
-      }}>
-      <Link href="/" className="text-sm text-slate-600 hover:underline">Back to home</Link>
-      <header className="mb-3 mt-2 flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">Weekly calendar</h1>
-        <p className="text-xs text-slate-600 sm:text-sm">
-          {TIME_ZONE}
-          {loadState === "ready" && <span> · {submittedCount} of {members.length} members submitted</span>}
-        </p>
-      </header>
-
-      <section aria-label="Calendar workspace" className="rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-4">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <div role="group" aria-label="Week navigation" className="flex items-center gap-1">
-              <button type="button" aria-label="Previous week" className={secondaryButton} disabled={savingMeeting}
-                onClick={() => changeWeek(shiftWeek(weekStart, -1))}>←</button>
-              <button type="button" className={secondaryButton} disabled={savingMeeting}
-                onClick={() => changeWeek(currentTorontoMonday())}>This week</button>
-              <button type="button" aria-label="Next week" className={secondaryButton} disabled={savingMeeting}
-                onClick={() => changeWeek(shiftWeek(weekStart, 1))}>→</button>
-            </div>
-            <h2 aria-live="polite" className="text-sm font-semibold sm:text-base">
-              {formatWeekRange(weekStart)}
-            </h2>
+    <>
+      <main hidden={!visible} className="mx-auto flex max-w-[1600px] flex-col px-3 py-3 sm:px-7 min-[1180px]:[@media(min-height:32rem)]:project-viewport"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && panel && !cancellationDialog.current?.open) {
+            event.preventDefault();
+            closePanel();
+          }
+        }}>
+        <header className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-2">
+          <div className="min-w-0 lg:flex lg:flex-wrap lg:items-baseline lg:gap-x-4">
+            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Weekly calendar</h1>
+            <p className="text-sm text-slate-600">
+              Mark when you&apos;re free. Teammates&apos; availability shows as a heatmap underneath.
+            </p>
           </div>
-
           {loadState === "ready" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" className={secondaryButton} disabled={savingMeeting} aria-expanded={membersOpen}
-                aria-controls={membersOpen ? "calendar-panel" : undefined}
-                onClick={(event) => {
-                  if (membersOpen) closePanel();
-                  else openPanel({ kind: "members" }, event.currentTarget);
-                }}>
-                Members <span className="ml-1 tabular-nums text-slate-500">{visibleCount}/{members.length}</span>
-              </button>
-              <button type="button" className={secondaryButton} disabled={savingMeeting} aria-expanded={finderOpen}
-                aria-controls={finderOpen ? "calendar-panel" : undefined}
-                onClick={(event) => {
-                  if (finderOpen) closePanel();
-                  else openPanel({ kind: "finder" }, event.currentTarget);
-                }}>Find time</button>
-              <button type="button" ref={meetingsButton} className={secondaryButton} disabled={savingMeeting}
-                aria-expanded={panel?.kind === "meetings"}
-                aria-controls={panel?.kind === "meetings" ? "calendar-panel" : undefined}
-                onClick={(event) => {
-                  if (panel?.kind === "meetings" && !panel.meetingIds) closePanel();
-                  else openPanel({ kind: "meetings" }, event.currentTarget);
-                }}>Meetings <span className="ml-1 tabular-nums text-slate-500">{meetingSlots.length}</span></button>
-              <button type="button" className={mode === "meeting" ? secondaryButton : primaryButton} disabled={savingMeeting}
-                aria-controls={mode === "meeting" ? "meeting-composer" : undefined}
-                onClick={() => {
-                  drag.current = null;
-                  setPanel(null);
-                  setPreviewRange(null);
-                  setMode(mode === "meeting" ? "availability" : "meeting");
-                }}>
-                {mode === "meeting" ? "Back to availability" : "Propose meeting"}
-              </button>
-            </div>
+            <button type="button" className={`${mode === "meeting" ? secondaryButton : primaryButton} w-full sm:w-auto`}
+              disabled={savingMeeting} aria-controls={mode === "meeting" ? "meeting-composer" : undefined}
+              onClick={() => changeMode(mode === "meeting" ? "availability" : "meeting")}>
+              {mode === "meeting" ? "Back to availability" : <><span aria-hidden="true">+</span> Propose meeting</>}
+            </button>
           )}
-        </div>
+        </header>
 
-        {loadState === "loading" && <p className="border-t border-slate-200 px-4 py-12 text-center text-slate-600" role="status">Loading calendar…</p>}
-        {loadState === "error" && (
-          <div className="m-3 rounded-lg bg-red-50 p-4 text-red-800" role="alert">
-            <p>{message}</p>
-            {/* After signing in, the page reloads this calendar for the same project.
-                登录后回到同一项目的周历。 */}
-            {accessIssue === "unauthorized" && <SignInLink className="mt-3" />}
-            {accessIssue === null && (
-              <button type="button" className="mt-2 text-sm font-medium underline"
-                onClick={() => void loadCalendar()}>Try again</button>
-            )}
-          </div>
-        )}
+        <div className={loadState === "ready" ? "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-4 min-[1180px]:grid-cols-[minmax(0,1fr)_340px] min-[1180px]:grid-rows-[minmax(0,1fr)]" : ""}>
+          <section aria-label="Calendar workspace" className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm min-[1180px]:max-h-full">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2.5 border-b border-slate-200 px-3 py-3 sm:px-4 min-[1180px]:[@media(max-height:44rem)]:gap-y-1.5 min-[1180px]:[@media(max-height:44rem)]:py-2">
+              <div role="group" aria-label="Week navigation" className="flex items-center gap-1">
+                <button type="button" aria-label="Previous week" className={`${secondaryButton} w-9 px-0`} disabled={savingMeeting}
+                  onClick={() => changeWeek(shiftWeek(weekStart, -1))}>‹</button>
+                <button type="button" className={secondaryButton} disabled={savingMeeting}
+                  onClick={() => changeWeek(currentTorontoMonday())}>This week</button>
+                <button type="button" aria-label="Next week" className={`${secondaryButton} w-9 px-0`} disabled={savingMeeting}
+                  onClick={() => changeWeek(shiftWeek(weekStart, 1))}>›</button>
+              </div>
+              <h2 aria-live="polite" className="text-sm font-semibold sm:text-base">{formatWeekRange(weekStart)}</h2>
+              <p className="text-xs text-slate-500">
+                {TIME_ZONE}
+                {loadState === "ready" && <span> · {submittedCount} of {members.length} members submitted</span>}
+              </p>
 
-        {loadState === "ready" && (
-          <>
-            <div className="relative border-y border-slate-200">
-              <CalendarTimeline
-                dates={dates} cells={cells} selected={selected} selectionMode={mode} disabled={savingMeeting}
-                selectionDisabled={selectionDisabled}
-                meetingsByCell={meetingsByCell} otherAvailabilityByCell={otherAvailabilityByCell}
-                draft={mode === "meeting" && validMeetingRange ? { start: draftStart, end: draftEnd } : null}
-                candidate={previewCandidate ? {
-                  start: Date.parse(previewCandidate.startsAt), end: Date.parse(previewCandidate.endsAt),
-                  fullAttendance: previewCandidate.fullAttendance,
-                } : null}
-                onBeginSelection={beginSelection} onContinueSelection={continueSelection} onActivateSlot={activateSlot}
-                onEditDay={(day, trigger) => {
-                  setMode("availability");
-                  openPanel({ kind: "day", day }, trigger);
-                }}
-                onOpenMeetings={(meetingIds, trigger) => openPanel({ kind: "meetings", meetingIds }, trigger)}
-              />
-
-              {panel && (
-                <section key={panel.kind} id="calendar-panel" aria-labelledby="calendar-panel-title"
-                  className="absolute inset-x-2 top-2 z-10 max-h-[calc(100%-1rem)] overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-white shadow-xl sm:right-3 sm:left-auto sm:w-[25rem]">
-                  <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-2.5">
-                    <h3 ref={panelHeading} id="calendar-panel-title" tabIndex={-1} className="font-semibold focus:outline-none">
-                      {panel.kind === "finder" ? "Find time"
-                        : panel.kind === "members" ? "Members"
-                        : panel.kind === "meetings" ? "Proposed meetings"
-                        : "Edit availability · " + dates[panel.day]}
-                    </h3>
-                    <button type="button" className="rounded-md px-2.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
-                      onClick={closePanel}>Close</button>
-                  </header>
-
-                  {panel.kind === "finder" && (
-                    <div className="space-y-3 px-4 py-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="flex items-center gap-2 text-sm font-medium">Meeting length
-                          <select className={field} value={duration} onChange={(event) => {
-                            setDuration(Number(event.currentTarget.value) as Duration);
-                            setPreviewRange(null);
-                          }}>
-                            {DURATIONS.map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
-                          </select>
-                        </label>
-                        <Link href={detailsHref} className="text-sm font-medium text-blue-700 hover:underline">Candidate details</Link>
-                      </div>
-                      <section aria-labelledby="suggested-times-title" aria-live="polite">
-                        <h4 id="suggested-times-title" className="text-sm font-semibold">Suggested times</h4>
-                        {visibleCount === 0 && <p className="mt-1 text-sm text-amber-800">Select at least one person in Members to see suggested times.</p>}
-                        {candidateState === "loading" && <p className="mt-1 text-sm text-slate-600">Finding times…</p>}
-                        {candidateState === "error" && <p className="mt-1 text-sm text-red-700" role="alert">{candidateMessage}</p>}
-                        {candidateState === "ready" && candidateMessage && (
-                          <p className="mt-1 text-sm text-amber-800">
-                            Suggested times may be out of date. {" "}
-                            <button type="button" className="font-medium underline" onClick={() => setCalendarRevision((revision) => revision + 1)}>
-                              Retry update
-                            </button>
-                          </p>
-                        )}
-                        {candidateState === "ready" && candidates.length === 0 && (
-                          <p className="mt-1 text-sm text-slate-600">No matching times found.</p>
-                        )}
-                        {candidateState === "ready" && candidates.length > 0 && (
-                          <>
-                            {!hasFullAttendance && <p className="mt-1 text-sm text-amber-800">No time works for everyone this week.</p>}
-                            <ol className="mt-1 divide-y divide-slate-100">
-                              {candidates.map((candidate) => (
-                                <li key={candidate.startsAt} className="flex items-center justify-between gap-2 py-1.5 text-sm">
-                                  <span className="min-w-0">
-                                    {formatCandidate(candidate)}
-                                    <span className={candidate.fullAttendance ? "ml-1.5 text-xs text-emerald-700" : "ml-1.5 text-xs text-amber-800"}>
-                                      {candidate.availableUserIds.length}/{visibleCount}
-                                    </span>
-                                  </span>
-                                  <button type="button" className={secondaryButton} disabled={savingMeeting}
-                                    aria-label={"Preview " + formatCandidate(candidate)}
-                                    onClick={() => {
-                                      setMode("availability");
-                                      setPreviewRange({ startsAt: candidate.startsAt, endsAt: candidate.endsAt });
-                                      closePanel();
-                                    }}>Preview</button>
-                                </li>
-                              ))}
-                            </ol>
-                          </>
-                        )}
-                      </section>
-                    </div>
-                  )}
-
-                  {panel.kind === "members" && (
-                    <div className="space-y-2 px-4 py-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p role="status" className="text-sm text-slate-600">{visibleCount} of {members.length} selected</p>
-                        <div className="flex gap-3 text-sm font-medium text-blue-700">
-                          <button type="button" className="rounded py-1 enabled:hover:underline disabled:opacity-50"
-                            disabled={savingMeeting || visibleCount === members.length}
-                            onClick={() => updateVisibleMembers(members.map(({ userId }) => userId))}>Select all</button>
-                          <button type="button" className="rounded py-1 enabled:hover:underline disabled:opacity-50"
-                            disabled={savingMeeting || visibleCount === 0} onClick={() => updateVisibleMembers([])}>Clear</button>
-                        </div>
-                      </div>
-                      <ul className="grid gap-1 sm:grid-cols-2">
-                        {members.map((member) => (
-                          <li key={member.userId}>
-                            <label className="flex min-h-9 cursor-pointer items-center gap-2 rounded px-1 text-sm hover:bg-slate-50">
-                              <input type="checkbox" checked={visibleMemberIds?.includes(member.userId) ?? false} disabled={savingMeeting}
-                                className="accent-blue-700" onChange={() => toggleVisibleMember(member.userId)} />
-                              <span className="min-w-0 flex-1 break-words">
-                                {member.name}{member.userId === currentUserId ? " (you)" : ""}
-                              </span>
-                              <span className={member.hasSubmitted ? "text-xs text-emerald-700" : "text-xs text-amber-800"}>
-                                {member.hasSubmitted ? "Ready" : "Pending"}
-                              </span>
-                            </label>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {panel.kind === "meetings" && (
-                    <div className="px-4 py-3">
-                      {panel.meetingIds && (
-                        <button type="button" className="mb-2 rounded py-1 text-sm font-medium text-blue-700 hover:underline"
-                          onClick={() => setPanel({ kind: "meetings" })}>All meetings</button>
-                      )}
-                      {shownMeetings.length === 0 ? (
-                        <p className="text-sm text-slate-600">
-                          {panel.meetingIds ? "These meetings are no longer listed." : "No proposed meetings this week."}
-                        </p>
-                      ) : (
-                        <ul className="divide-y divide-slate-100">
-                          {shownMeetings.map((meeting) => {
-                            const { day, time } = formatMeetingRange(meeting.startsAt, meeting.endsAt);
-                            return (
-                              <li key={meeting.id} className="py-2.5 text-sm first:pt-1 last:pb-1">
-                                <p className="font-semibold">{day}</p>
-                                <p>{time}</p>
-                                <p className="mt-0.5 break-words text-xs text-slate-600">Proposed by {meeting.createdByName}</p>
-                                {meeting.createdBy === currentUserId && (
-                                  <button type="button" disabled={savingMeeting} aria-label={"Cancel meeting on " + day + ", " + time}
-                                    className="mt-1 rounded py-1 font-medium text-rose-700 enabled:hover:underline disabled:opacity-50"
-                                    onClick={() => confirmCancellation(meeting)}>Cancel meeting</button>
-                                )}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-
-                  {panel.kind === "day" && (
-                    <div className="pt-3">
-                      <DayAvailabilityForm key={dates[panel.day]}
-                        cells={cells.slice(panel.day * CELLS_PER_DAY, (panel.day + 1) * CELLS_PER_DAY)} disabled={saving}
-                        onApply={(first, end, available) => {
-                          const offset = panel.day * CELLS_PER_DAY;
-                          setCells(offset + first, offset + end - 1, available);
-                          closePanel();
-                        }}
-                      />
-                    </div>
-                  )}
-                </section>
+              {loadState === "ready" && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-[900px]:ml-auto min-[1180px]:contents">
+                  <div role="group" aria-label="Visible hours" className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-sm">
+                    {([[false, "8:00 – 22:00"], [true, "Full day"]] as const).map(([fullDay, label]) => (
+                      <button key={label} type="button" aria-pressed={showFullDay === fullDay}
+                        className={`px-3 py-1.5 ${showFullDay === fullDay ? "bg-slate-100 font-medium text-slate-900" : "bg-white text-slate-600 hover:bg-slate-50"}`}
+                        onClick={() => setShowFullDay(fullDay)}>{label}</button>
+                    ))}
+                  </div>
+                  <ul aria-label="Legend" className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-slate-600 min-[1180px]:ml-auto">
+                    <li className="flex items-center gap-1.5">
+                      <span aria-hidden="true" className="h-2.5 w-3.5 rounded-sm border-2 border-blue-600 bg-blue-500/25" /> You
+                    </li>
+                    <li className="flex items-center gap-1.5">
+                      <span aria-hidden="true" className="flex">
+                        <span className="h-2.5 w-2 rounded-l-sm bg-violet-500/12" />
+                        <span className="h-2.5 w-2 bg-violet-500/22" />
+                        <span className="h-2.5 w-2 rounded-r-sm bg-violet-500/34" />
+                      </span>
+                      Teammates available
+                    </li>
+                    <li className="flex items-center gap-1.5"><span aria-hidden="true" className="h-1 w-3.5 rounded-full bg-rose-600" /> Proposed meeting</li>
+                  </ul>
+                </div>
               )}
             </div>
 
-            {mode === "availability" ? (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-4">
-                <div className="min-w-0 grow basis-60 text-sm">
-                  {previewCandidate ? (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <p role="status" className="font-medium">
-                        {formatCandidate(previewCandidate)}
-                        <span className="ml-1.5 text-slate-600">
-                          {previewCandidate.availableUserIds.length}/{previewCandidate.availableUserIds.length + previewCandidate.unavailableUserIds.length} can attend
-                        </span>
-                      </p>
-                      <button type="button" className="rounded py-1 font-semibold text-blue-700 hover:underline"
-                        onClick={() => useCandidate(previewCandidate)}>Use this time</button>
-                      <button type="button" className="rounded py-1 text-slate-600 hover:underline"
-                        onClick={() => setPreviewRange(null)}>Clear preview</button>
-                    </div>
-                  ) : (
-                    <p className="font-medium text-slate-700">{selected.size} half-hour blocks selected</p>
-                  )}
-                  <p className={`mt-0.5 min-h-5 ${saveState === "error" ? "text-red-700"
-                    : showSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
-                    role={saveState === "error" ? "alert" : "status"}>
-                    {showSavingNotice ? "Saving availability…" : message}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className={secondaryButton} disabled={savingMeeting || selected.size === 0}
-                    aria-disabled={savingAvailability || undefined}
-                    onClick={() => {
-                      if (saving) return;
-                      setSelected(new Set());
-                      setSaveState("idle");
-                      setMessage("");
-                    }}>Clear all</button>
-                  <button type="button" className={primaryButton} disabled={savingMeeting}
-                    aria-disabled={savingAvailability || undefined} onClick={() => void saveAvailability()}>Save availability</button>
-                </div>
-              </div>
-            ) : (
-              <form id="meeting-composer" aria-label="Propose a meeting" className="px-3 py-2.5 sm:px-4"
-                onSubmit={(event) => { event.preventDefault(); void saveMeeting(); }}>
-                <div className="flex flex-wrap items-end gap-2.5">
-                  <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
-                    {meetingDraft.startsAt.zone ? "Starts (" + meetingDraft.startsAt.zone + ")" : "Starts"}
-                    <input ref={meetingStartInput} type="datetime-local" required step={CELL_MINUTES * 60}
-                      min={weekStart + "T00:00"} max={dates[DAYS_PER_WEEK - 1] + "T23:30"}
-                      className={`${field} min-w-0 w-full`} value={meetingDraft.startsAt.input}
-                      disabled={cancellingMeeting} readOnly={savingProposedMeeting}
-                      aria-invalid={invalidStart || undefined} aria-describedby={invalidStart ? "meeting-time-error" : undefined}
-                      onChange={(event) => editMeetingTime("startsAt", event.currentTarget.value)} />
-                  </label>
-                  <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
-                    {meetingDraft.endsAt.zone ? "Ends (" + meetingDraft.endsAt.zone + ")" : "Ends"}
-                    <input type="datetime-local" required step={CELL_MINUTES * 60} className={`${field} min-w-0 w-full`}
-                      value={meetingDraft.endsAt.input} disabled={cancellingMeeting} readOnly={savingProposedMeeting}
-                      aria-invalid={invalidEnd || undefined} aria-describedby={invalidEnd ? "meeting-time-error" : undefined}
-                      onChange={(event) => editMeetingTime("endsAt", event.currentTarget.value)} />
-                  </label>
-                  <button type="submit" className={`${primaryButton}${validMeetingRange ? "" : " opacity-50"}`}
-                    disabled={cancellingMeeting} aria-disabled={saving || !validMeetingRange || undefined}
-                    onClick={(event) => { if (saving || !validMeetingRange) event.preventDefault(); }}>
-                    Save proposed meeting
-                  </button>
-                  <button type="button" className={secondaryButton} disabled={cancellingMeeting || !hasMeetingDraft}
-                    aria-disabled={savingProposedMeeting || undefined}
-                    onClick={() => { if (!savingMeeting) updateMeetingDraft(emptyMeetingDraft); }}>Clear meeting time</button>
-                </div>
-                <p className={`mt-1 min-h-5 text-sm ${meetingSave.state === "error" ? "text-red-700"
-                  : showMeetingSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
-                  role={meetingSave.state === "error" ? "alert" : "status"}>
-                  {showMeetingSavingNotice ? "Saving proposed meeting…" : meetingSave.message}
-                </p>
-                {meetingDraft.selectionError && <p className="mt-1 text-sm text-red-700" role="alert">{meetingDraft.selectionError}</p>}
-                {(invalidStart || invalidEnd) && <p id="meeting-time-error" className="mt-1 text-sm text-red-700" role="alert">
-                  Choose a valid Toronto date and time.
-                </p>}
-                {hasMeetingRange && draftStart >= draftEnd && (
-                  <p className="mt-1 text-sm text-red-700" role="alert">The meeting must end after it starts.</p>
+            {loadState === "loading" && <p className="px-4 py-12 text-center text-slate-600" role="status">Loading calendar…</p>}
+            {loadState === "error" && (
+              <div className="m-3 rounded-lg bg-red-50 p-4 text-red-800" role="alert">
+                <p>{message}</p>
+                {/* After signing in, the page reloads this calendar for the same project.
+                    登录后回到同一项目的周历。 */}
+                {accessIssue === "unauthorized" && <SignInLink className="mt-3" />}
+                {accessIssue === null && (
+                  <button type="button" className="mt-2 text-sm font-medium underline"
+                    onClick={() => setLoadState("loading")}>Try again</button>
                 )}
-              </form>
+              </div>
             )}
-          </>
-        )}
-      </section>
 
-      {loadState === "ready" && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 px-0.5 text-xs text-slate-600 sm:text-sm">
-          <span className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="h-2.5 w-3 rounded-sm border border-blue-500/75 bg-blue-300/85" /> Your availability
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="inline-grid size-4 place-items-center rounded-sm bg-violet-600/24 text-[10px] font-semibold text-violet-950">2</span>
-            Teammates available
-          </span>
-          <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-1 w-3 bg-rose-600" /> Proposed meeting</span>
-          {mode === "meeting" && <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-3 rounded-sm border-2 border-indigo-600 bg-indigo-200/25" /> Meeting draft</span>}
-          {cancellationMessage && <span role="status" className="text-emerald-700">{cancellationMessage}</span>}
+            {loadState === "ready" && (
+              <>
+                {!showFullDay && hasItemsOutsideWorkingHours && (
+                  <p className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:px-4 min-[1180px]:[@media(max-height:44rem)]:py-1.5">
+                    Some availability or meetings this week fall outside 8:00–22:00.
+                    <button type="button" className="font-medium underline" onClick={() => setShowFullDay(true)}>Show full day</button>
+                  </p>
+                )}
+
+                <div className={`${styles.viewport} min-h-0 overflow-auto scroll-pt-8 min-[1180px]:overscroll-y-contain`}>
+                  <CalendarTimeline
+                    dates={dates} cells={cells} selected={selected} selectionMode={mode}
+                    disabled={savingMeeting} selectionDisabled={selectionDisabled}
+                    meetingsByCell={meetingsByCell} otherAvailabilityByCell={otherAvailabilityByCell}
+                    visibleSlots={visibleSlots}
+                    draft={mode === "meeting" && validMeetingRange ? { start: draftStart, end: draftEnd } : null}
+                    candidate={previewCandidate ? {
+                      start: Date.parse(previewCandidate.startsAt), end: Date.parse(previewCandidate.endsAt),
+                      fullAttendance: previewCandidate.fullAttendance,
+                    } : null}
+                    onBeginSelection={beginSelection} onContinueSelection={continueSelection} onActivateSlot={activateSlot}
+                    onEditDay={(day, trigger) => {
+                      setMode("availability");
+                      openPanel({ kind: "day", day }, trigger);
+                    }}
+                    onOpenMeetings={(meetingIds, trigger) => openPanel({ kind: "meetings", meetingIds }, trigger)}
+                  />
+                </div>
+
+                {mode === "availability" ? (
+                  <div className={`${calendarFooter} flex flex-wrap items-center justify-between gap-2.5`}>
+                    <div className="min-w-0 text-sm min-[1180px]:flex min-[1180px]:flex-wrap min-[1180px]:items-center min-[1180px]:gap-x-3">
+                      {previewCandidate ? (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <p role="status" className="font-medium">
+                            {formatCandidate(previewCandidate)}
+                            <span className="ml-1.5 text-slate-600">
+                              {previewCandidate.availableUserIds.length}/{previewCandidate.availableUserIds.length + previewCandidate.unavailableUserIds.length} can attend
+                            </span>
+                          </p>
+                          <button type="button" className="rounded py-1 font-semibold text-blue-700 hover:underline"
+                            onClick={() => useCandidate(previewCandidate)}>Use this time</button>
+                          <button type="button" className="rounded py-1 text-slate-600 hover:underline"
+                            onClick={() => setPreviewRange(null)}>Clear preview</button>
+                        </div>
+                      ) : (
+                        <p className="flex flex-wrap items-center gap-x-2 font-medium text-slate-700">
+                          <span aria-hidden="true" className={`size-2 rounded-full ${hasUnsavedEdits ? "bg-amber-500" : "bg-emerald-500"}`} />
+                          {selected.size} half-hour blocks selected
+                          <span className="font-normal text-slate-500">· {hasUnsavedEdits ? "Unsaved changes" : "No unsaved changes"}</span>
+                        </p>
+                      )}
+                      <p className={`mt-0.5 min-h-5 min-[1180px]:mt-0 ${saveState === "error" ? "text-red-700"
+                        : showSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
+                        role={saveState === "error" ? "alert" : "status"}>
+                        {showSavingNotice ? "Saving availability…" : message}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className={secondaryButton} disabled={savingMeeting || selected.size === 0}
+                        aria-disabled={savingAvailability || undefined} onClick={() => {
+                          if (saving) return;
+                          setSelected(new Set());
+                          setSaveState("idle");
+                          setMessage("");
+                        }}>Clear all</button>
+                      <button type="button" className={primaryButton} disabled={savingMeeting}
+                        aria-disabled={savingAvailability || checkingSession || undefined} onClick={() => void saveAvailability()}>
+                        Save availability
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form id="meeting-composer" aria-label="Propose a meeting"
+                    className={calendarFooter}
+                    onSubmit={(event) => { event.preventDefault(); void saveMeeting(); }}>
+                    <div className="flex flex-wrap items-end gap-x-2.5 gap-y-1.5">
+                      <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
+                        <span className="flex flex-wrap items-center justify-between gap-x-1">
+                          <span>{meetingDraft.startsAt.zone ? "Starts (" + meetingDraft.startsAt.zone + ")" : "Starts"}</span>
+                          <span aria-hidden="true" className="flex items-center gap-1 font-normal text-slate-600">
+                            <span className="h-2.5 w-3.5 rounded-sm border-2 border-indigo-600 bg-indigo-200/25" /> Meeting draft
+                          </span>
+                        </span>
+                        <input ref={meetingStartInput} type="datetime-local" required step={CELL_MINUTES * 60}
+                          min={weekStart + "T00:00"} max={dates[DAYS_PER_WEEK - 1] + "T23:30"}
+                          className={`${field} min-w-0 w-full`} value={meetingDraft.startsAt.input}
+                          disabled={cancellingMeeting} readOnly={savingProposedMeeting}
+                          aria-invalid={invalidStart || undefined} aria-describedby={invalidStart ? "meeting-time-error" : undefined}
+                          onChange={(event) => editMeetingTime("startsAt", event.currentTarget.value)} />
+                      </label>
+                      <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
+                        {meetingDraft.endsAt.zone ? "Ends (" + meetingDraft.endsAt.zone + ")" : "Ends"}
+                        <input type="datetime-local" required step={CELL_MINUTES * 60} className={`${field} min-w-0 w-full`}
+                          value={meetingDraft.endsAt.input} disabled={cancellingMeeting} readOnly={savingProposedMeeting}
+                          aria-invalid={invalidEnd || undefined} aria-describedby={invalidEnd ? "meeting-time-error" : undefined}
+                          onChange={(event) => editMeetingTime("endsAt", event.currentTarget.value)} />
+                      </label>
+                      <button type="submit" className={`${primaryButton}${validMeetingRange ? "" : " opacity-50"}`}
+                        disabled={cancellingMeeting} aria-disabled={saving || checkingSession || !validMeetingRange || undefined}
+                        onClick={(event) => { if (saving || !validMeetingRange) event.preventDefault(); }}>
+                        Save proposed meeting
+                      </button>
+                      <button type="button" className={secondaryButton} disabled={cancellingMeeting || !hasMeetingDraft}
+                        aria-disabled={savingProposedMeeting || undefined}
+                        onClick={() => { if (!savingMeeting) updateMeetingDraft(emptyMeetingDraft); }}>Clear meeting time</button>
+                      <p className={`min-h-5 w-full text-sm min-[1180px]:w-auto min-[1180px]:self-center ${meetingSave.state === "error" ? "text-red-700"
+                        : showMeetingSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
+                        role={meetingSave.state === "error" ? "alert" : "status"}>
+                        {showMeetingSavingNotice ? "Saving proposed meeting…" : meetingSave.message}
+                      </p>
+                    </div>
+                    {meetingDraft.selectionError && <p className="mt-1 text-sm text-red-700" role="alert">{meetingDraft.selectionError}</p>}
+                    {(invalidStart || invalidEnd) && <p id="meeting-time-error" className="mt-1 text-sm text-red-700" role="alert">
+                      Choose a valid Toronto date and time.
+                    </p>}
+                    {hasMeetingRange && draftStart >= draftEnd && (
+                      <p className="mt-1 text-sm text-red-700" role="alert">The meeting must end after it starts.</p>
+                    )}
+                  </form>
+                )}
+              </>
+            )}
+          </section>
+
+          {loadState === "ready" && (
+            <aside aria-label="Calendar tools" className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm min-[1180px]:max-h-full min-[1180px]:[@media(min-height:32rem)]:h-full">
+              <div className="flex shrink-0 border-b border-slate-200 px-1.5" role="group" aria-label="Calendar tools">
+                {([
+                  ["finder", "Find time", null],
+                  ["meetings", "Meetings", meetingSlots.length],
+                  ["members", "Members", `${visibleCount}/${members.length}`],
+                ] as const).map(([kind, label, count]) => (
+                  <button key={kind} type="button" disabled={savingMeeting}
+                    ref={kind === "meetings" ? meetingsButton : undefined}
+                    aria-pressed={activeTab === kind} aria-controls="calendar-panel"
+                    className={`-mb-px flex flex-1 items-center justify-center gap-1.5 border-b-2 px-1 py-3 text-sm disabled:opacity-50 ${activeTab === kind
+                      ? "border-blue-600 font-medium text-slate-900" : "border-transparent text-slate-600 enabled:hover:text-slate-900"}`}
+                    onClick={(event) => {
+                      if (kind === "finder") openPanel({ kind: "finder" }, event.currentTarget);
+                      else if (kind === "meetings") openPanel({ kind: "meetings" }, event.currentTarget);
+                      else openPanel({ kind: "members" }, event.currentTarget);
+                    }}>
+                    {label}
+                    {count !== null && (
+                      <span className={`rounded-full px-1.5 text-xs tabular-nums ${kind === "meetings" && meetingSlots.length > 0
+                        ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-600"}`}>{count}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              <section ref={panelContent} id="calendar-panel" aria-labelledby="calendar-panel-title" tabIndex={0}
+                onScroll={(event) => {
+                  if (visible) panelScrollPositions.current.set(panelScrollKey, event.currentTarget.scrollTop);
+                }}
+                className="min-h-0 max-h-[65dvh] overflow-y-auto overscroll-y-contain rounded-b-xl p-4 [scrollbar-gutter:stable] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 min-[1180px]:[@media(min-height:32rem)]:max-h-none min-[1180px]:[@media(min-height:32rem)]:flex-1">
+                <div className={panel?.kind === "day" ? "mb-3 flex items-center justify-between gap-3" : "sr-only"}>
+                  <h3 ref={panelHeading} id="calendar-panel-title" tabIndex={-1} className="text-sm font-semibold focus:outline-none">
+                    {panelTitle}
+                  </h3>
+                  {panel?.kind === "day" && (
+                    <button type="button" className="rounded-md px-2.5 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"
+                      onClick={closePanel}>Close</button>
+                  )}
+                </div>
+
+                {activeTab === "finder" && (
+                  <div className="space-y-4">
+                    <div role="group" aria-labelledby="meeting-length-label">
+                      <p id="meeting-length-label" className="mb-1.5 text-xs font-medium text-slate-600">Meeting length</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {DURATIONS.map((minutes) => (
+                          <button key={minutes} type="button" aria-pressed={duration === minutes}
+                            className={`${chip} ${duration === minutes ? chipOn : chipOff}`}
+                            onClick={() => {
+                              setPreviewRange(null);
+                              if (minutes === duration) return;
+                              setDuration(minutes);
+                              setCandidateState("idle");
+                            }}>{minutes} min</button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="mb-1.5 text-xs font-medium text-slate-600">Who needs to attend</p>
+                      <button type="button" className={`${chip} ${chipOn}`} disabled={savingMeeting}
+                        onClick={(event) => openPanel({ kind: "members" }, event.currentTarget)}>
+                        {visibleCount === members.length ? `Everyone · ${members.length}` : `${visibleCount} of ${members.length} people`}
+                      </button>
+                    </div>
+                    <section ref={candidateResultsSection} aria-labelledby="suggested-times-title" aria-live="polite"
+                      className="flow-root" style={candidateLoading && candidateResultsHeight ? { minHeight: candidateResultsHeight } : undefined}>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h4 id="suggested-times-title" className="text-xs font-medium text-slate-600">Suggested times</h4>
+                        <Link href={detailsHref} className="text-xs font-medium text-blue-700 hover:underline">Candidate details</Link>
+                      </div>
+                      {visibleCount === 0 && <p className="mt-2 text-sm text-amber-800">Select at least one person in Members to see suggested times.</p>}
+                      {candidateLoading && <p className="sticky top-0 mt-2 bg-white text-sm text-slate-600">Finding times…</p>}
+                      {candidateState === "error" && <p className="mt-2 text-sm text-red-700" role="alert">{candidateMessage}</p>}
+                      {candidateResultsCurrent && candidateMessage && (
+                        <p className="mt-2 text-sm text-amber-800">
+                          Suggested times may be out of date. {" "}
+                          <button type="button" className="font-medium underline" onClick={() => setCalendarRevision((revision) => revision + 1)}>
+                            Retry update
+                          </button>
+                        </p>
+                      )}
+                      {candidateResultsCurrent && candidates.length === 0 && (
+                        <p className="mt-2 text-sm text-slate-600">No matching times found.</p>
+                      )}
+                      {candidateResultsCurrent && candidates.length > 0 && (
+                        <>
+                          {!hasFullAttendance && <p className="mt-2 text-sm text-amber-800">No time works for everyone this week.</p>}
+                          <ol className="mt-2 space-y-2">
+                            {candidates.map((candidate) => {
+                              const { day, time } = formatMeetingRange(candidate.startsAt, candidate.endsAt);
+                              const share = visibleCount ? Math.min(100, Math.round(candidate.availableUserIds.length / visibleCount * 100)) : 0;
+                              return (
+                                <li key={candidate.startsAt} className="rounded-xl border border-slate-200 p-3">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-semibold">{day}</p>
+                                      <p className="text-xs text-slate-500">{time}</p>
+                                    </div>
+                                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${candidate.fullAttendance
+                                      ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
+                                      {candidate.availableUserIds.length}/{visibleCount}
+                                    </span>
+                                  </div>
+                                  <div className="mt-2 flex items-center gap-3">
+                                    <div aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                                      <div className="h-full rounded-full bg-violet-500" style={{ width: `${share}%` }} />
+                                    </div>
+                                    <button type="button" className={`${secondaryButton} min-h-8 py-1`} disabled={savingMeeting}
+                                      aria-label={"Preview " + formatCandidate(candidate)}
+                                      onClick={() => previewTime(candidate)}>Preview</button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        </>
+                      )}
+                    </section>
+                  </div>
+                )}
+
+                {activeTab === "members" && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p role="status" className="text-sm text-slate-600">{visibleCount} of {members.length} selected</p>
+                      <div className="flex gap-3">
+                        <button type="button" className={textLink} disabled={savingMeeting || visibleCount === members.length}
+                          onClick={() => updateVisibleMembers(members.map(({ userId }) => userId))}>Select all</button>
+                        <button type="button" className={textLink} disabled={savingMeeting || visibleCount === 0}
+                          onClick={() => updateVisibleMembers([])}>Clear</button>
+                      </div>
+                    </div>
+                    <ul className="divide-y divide-slate-100">
+                      {members.map((member) => (
+                        <li key={member.userId}>
+                          <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded px-1 text-sm hover:bg-slate-50">
+                            <input type="checkbox" checked={visibleMemberIds?.includes(member.userId) ?? false} disabled={savingMeeting}
+                              className="accent-blue-600" onChange={() => toggleVisibleMember(member.userId)} />
+                            <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-slate-100 text-xs font-semibold text-slate-600">
+                              {member.name.trim().charAt(0).toUpperCase()}
+                            </span>
+                            <span className="min-w-0 flex-1 break-words">
+                              {member.name}{member.userId === currentUserId ? " (you)" : ""}
+                            </span>
+                            <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${member.hasSubmitted
+                              ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
+                              {member.hasSubmitted ? "Ready" : "Pending"}
+                            </span>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {activeTab === "meetings" && (
+                  <div>
+                    {panel?.kind === "meetings" && panel.meetingIds && (
+                      <button type="button" className={`${textLink} mb-2`}
+                        onClick={() => setPanel({ kind: "meetings" })}>All meetings</button>
+                    )}
+                    {shownMeetings.length === 0 ? (
+                      <p className="text-sm text-slate-600">
+                        {panel?.kind === "meetings" && panel.meetingIds ? "These meetings are no longer listed." : "No proposed meetings this week."}
+                      </p>
+                    ) : (
+                      <ul className="space-y-2">
+                        {shownMeetings.map((meeting) => {
+                          const { day, time } = formatMeetingRange(meeting.startsAt, meeting.endsAt);
+                          return (
+                            <li key={meeting.id} className="rounded-r-xl border border-l-[3px] border-slate-200 border-l-rose-600 px-3 py-2.5 text-sm">
+                              <p className="font-semibold">{day}</p>
+                              <p>{time}</p>
+                              <p className="mt-0.5 break-words text-xs text-slate-600">Proposed by {meeting.createdByName}</p>
+                              {meeting.createdBy === currentUserId && (
+                                <button type="button" disabled={savingMeeting} aria-label={"Cancel meeting on " + day + ", " + time}
+                                  className="mt-1 rounded py-1 font-medium text-rose-700 enabled:hover:underline disabled:opacity-50"
+                                  onClick={() => confirmCancellation(meeting)}>Cancel meeting</button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                {panel?.kind === "day" && (
+                  <DayAvailabilityForm key={dates[panel.day]}
+                    cells={cells.slice(panel.day * CELLS_PER_DAY, (panel.day + 1) * CELLS_PER_DAY)} disabled={saving}
+                    onApply={(first, end, available) => {
+                      const offset = panel.day * CELLS_PER_DAY;
+                      setCells(offset + first, offset + end - 1, available);
+                      closePanel();
+                    }}
+                  />
+                )}
+              </section>
+            </aside>
+          )}
         </div>
-      )}
 
-      <dialog ref={cancellationDialog} aria-labelledby="cancel-meeting-heading" aria-describedby="cancel-meeting-range"
-        className="m-auto w-[92vw] max-w-sm rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
-        onCancel={(event) => { event.preventDefault(); if (!cancellation?.pending) dismissCancellation(); }}>
-        {cancellation && cancellationRange && (
-          <form className="space-y-4 p-5 sm:p-6"
-            onSubmit={(event) => { event.preventDefault(); void cancelMeeting(); }}>
-            <h2 id="cancel-meeting-heading" className="text-lg font-semibold">Cancel proposed meeting?</h2>
-            <p id="cancel-meeting-range" className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-700">
-              <span className="block font-medium text-slate-900">{cancellationRange.day}</span>
-              <span>{cancellationRange.time}</span>
-            </p>
-            {cancellation.error && <p className="text-sm text-rose-800" role="alert">{cancellation.error}</p>}
-            <div className="flex flex-wrap justify-end gap-2">
-              <button type="button" disabled={cancellation.pending}
-                className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold enabled:hover:bg-slate-50 disabled:opacity-50"
-                onClick={dismissCancellation}>
-                Keep meeting
-              </button>
-              <button type="submit" disabled={saving}
-                className="rounded-md bg-rose-700 px-3 py-2 text-sm font-semibold text-white enabled:hover:bg-rose-800 disabled:opacity-50">
-                {cancellation.pending ? "Cancelling…" : "Confirm cancellation"}
-              </button>
-            </div>
-          </form>
+        {loadState === "ready" && cancellationMessage && (
+          <p role="status" className="mt-2.5 shrink-0 text-sm text-emerald-700">{cancellationMessage}</p>
         )}
-      </dialog>
-    </main>
+
+        <dialog ref={cancellationDialog} aria-labelledby="cancel-meeting-heading" aria-describedby="cancel-meeting-range"
+          className="m-auto w-[92vw] max-w-sm rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
+          onCancel={(event) => { event.preventDefault(); if (!cancellation?.pending) dismissCancellation(); }}>
+          {cancellation && cancellationRange && (
+            <form className="space-y-4 p-5 sm:p-6"
+              onSubmit={(event) => { event.preventDefault(); void cancelMeeting(); }}>
+              <h2 id="cancel-meeting-heading" className="text-lg font-semibold">Cancel proposed meeting?</h2>
+              <p id="cancel-meeting-range" className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-700">
+                <span className="block font-medium text-slate-900">{cancellationRange.day}</span>
+                <span>{cancellationRange.time}</span>
+              </p>
+              {cancellation.error && <p className="text-sm text-rose-800" role="alert">{cancellation.error}</p>}
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" disabled={cancellation.pending}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold enabled:hover:bg-slate-50 disabled:opacity-50"
+                  onClick={dismissCancellation}>
+                  Keep meeting
+                </button>
+                <button type="submit" disabled={saving} aria-disabled={checkingSession || undefined}
+                  className="rounded-lg bg-rose-700 px-3 py-2 text-sm font-semibold text-white enabled:hover:bg-rose-800 disabled:opacity-50">
+                  {cancellation.pending ? "Cancelling…" : "Confirm cancellation"}
+                </button>
+              </div>
+            </form>
+          )}
+        </dialog>
+      </main>
+    </>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import SignInLink from "@/components/auth/SignInLink";
@@ -226,7 +227,15 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
   }
 
   return (
-    <div className="mt-8 space-y-6">
+    <div className="space-y-6">
+      <header>
+        <Link href={`/projects/${encodeURIComponent(projectId)}/calendar/availability?weekStart=${weekStart}`}
+          className="text-sm text-slate-600 hover:underline">← Back to calendar</Link>
+        <h1 className="mt-4 text-2xl font-semibold tracking-tight">Meeting results</h1>
+        <p className="mt-2 text-slate-600">
+          Suggested times for one week, based on the availability members have submitted.
+        </p>
+      </header>
       <Card className="border-slate-200">
         <CardContent className="space-y-6">
           <section aria-labelledby="week-heading">

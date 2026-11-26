@@ -8,3 +8,11 @@
   --color-card: #ffffff;
   --color-card-foreground: #0f172a;
 }
+
+:root {
+  --project-header-height: calc(3.5rem + 1px);
+}
+
+@utility project-viewport {
+  height: calc(100dvh - var(--project-header-height));
+}
