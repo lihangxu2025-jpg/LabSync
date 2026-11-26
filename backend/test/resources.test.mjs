@@ -1023,6 +1023,112 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       }
     });
 
+    await t.test("retries deletion after a database delete fails", async () => {
+      const envKeys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
+      const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+      const endpoint = "http://127.0.0.1:19090";
+      const id = "resource-delete-retry";
+      await insertResource(id, projectA, "experiment-a", "Delete retry", "DATA", "AVAILABLE", 23);
+      const url = `${origin}/api/projects/${projectA}/resources/${id}`;
+      const remove = () => fetch(url, {
+        method: "DELETE", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10000),
+      });
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+        await db.query(`CREATE OR REPLACE FUNCTION fail_resource_delete() RETURNS trigger AS $
+          BEGIN
+            RAISE EXCEPTION 'simulated delete failure';
+          END; $ LANGUAGE plpgsql`);
+        await db.query(`CREATE TRIGGER fail_resource_delete BEFORE DELETE ON "Resource"
+          FOR EACH ROW EXECUTE FUNCTION fail_resource_delete()`);
+
+        const staged = nock(endpoint).delete(`/labsync-test/staging/${id}`).query(true).twice().reply(204);
+        const published = nock(endpoint).delete(`/labsync-test/${id}`).query(true).twice().reply(204);
+
+        assert.equal((await remove()).status, 503);
+        const hidden = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(hidden.rows[0].status, "DELETING");
+        const listing = await getResources(projectA, member.cookie);
+        assert.equal((await listing.json()).resources.some((resource) => resource.id === id), false);
+        const download = await fetch(`${url}/download`, {
+          headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10000),
+        });
+        assert.equal(download.status, 404);
+
+        await db.query('DROP TRIGGER fail_resource_delete ON "Resource"');
+        assert.equal((await remove()).status, 204);
+        assert.ok(staged.isDone() && published.isDone());
+        const remaining = await db.query('SELECT id FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(remaining.rows.length, 0);
+      } finally {
+        nock.cleanAll();
+        await db.query('DROP TRIGGER IF EXISTS fail_resource_delete ON "Resource"');
+        await db.query('DROP FUNCTION IF EXISTS fail_resource_delete()');
+        await db.query('DELETE FROM "Resource" WHERE id = $1', [id]);
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
+    await t.test("serializes confirmation with concurrent resource deletion", async () => {
+      const envKeys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
+      const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+      const endpoint = "http://127.0.0.1:19090";
+      const id = "resource-delete-race";
+      await insertResource(id, projectA, "experiment-a", "Deletion race", "DATA", "PENDING", null);
+      let markCopyStarted;
+      const copyStarted = new Promise((resolve) => { markCopyStarted = resolve; });
+      const base = `${origin}/api/projects/${projectA}/resources/${id}`;
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+        const missing = nock(endpoint).head(`/labsync-test/${id}`)
+          .reply(404, "", { "x-amz-error-code": "NoSuchKey" });
+        const source = nock(endpoint).head(`/labsync-test/staging/${id}`)
+          .reply(200, "", { etag: '"race-etag"', "content-length": "23" });
+        const copy = nock(endpoint).put(`/labsync-test/${id}`).query(true)
+          .delay(150)
+          .reply(() => {
+            markCopyStarted();
+            return [200, '<CopyObjectResult><ETag>"race-etag"</ETag><LastModified>2026-11-23T00:00:00.000Z</LastModified></CopyObjectResult>', { "content-type": "application/xml" }];
+          });
+        const stagedDelete = nock(endpoint).delete(`/labsync-test/staging/${id}`).query(true).reply(204);
+        const publishedDelete = nock(endpoint).delete(`/labsync-test/${id}`).query(true).reply(204);
+
+        const confirmation = fetch(`${base}/complete`, {
+          method: "POST", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10000),
+        });
+        await Promise.race([
+          copyStarted,
+          new Promise((_, reject) => setTimeout(() => reject(new Error("S3 copy did not start")), 5000)),
+        ]);
+        const deletion = fetch(base, {
+          method: "DELETE", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10000),
+        });
+        const [confirmed, deleted] = await Promise.all([confirmation, deletion]);
+        assert.equal(confirmed.status, 200);
+        assert.equal(deleted.status, 204);
+        assert.ok(missing.isDone() && source.isDone() && copy.isDone());
+        assert.ok(stagedDelete.isDone() && publishedDelete.isDone());
+        const remaining = await db.query('SELECT id FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(remaining.rows.length, 0);
+      } finally {
+        nock.cleanAll();
+        await db.query('DELETE FROM "Resource" WHERE id = $1', [id]);
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
     await t.test("validates experiment APIs", async (suite) => {
       const endpoint = `${origin}/api/projects/${projectA}/experiments`;
 
