@@ -159,7 +159,8 @@ export async function copyStoredFile(
   const source = await client.send(
     new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }),
   );
-  if (!source.ETag || source.ContentLength === undefined || !resourceId) {
+  if (!source.ETag || source.ContentLength === undefined || !resourceId ||
+      !source.ContentType) {
     throw new Error("Uploaded file metadata is unavailable.");
   }
 
@@ -170,6 +171,7 @@ export async function copyStoredFile(
       CopySourceIfMatch: source.ETag,
       Key: destinationKey,
       MetadataDirective: "REPLACE",
+      ContentType: source.ContentType,
       Metadata: { "labsync-resource-id": resourceId },
     }),
   );
