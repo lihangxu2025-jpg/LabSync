@@ -123,7 +123,7 @@ export const initializeResourceUpload: ResourceHandler = async (request, respons
 
     const resourceId = randomUUID();
     const objectKey = `projects/${projectId}/resources/${resourceId}`;
-    const temporaryKey = `${objectKey}/pending`;
+    const temporaryKey = `staging/${objectKey}`;
     const uploadUrl = await createUploadUrl(temporaryKey, mimeType);
 
     const resource = await prisma.resource.create({
@@ -192,7 +192,7 @@ export const completeResourceUpload: ResourceHandler = async (request, response)
 
       const { copyStoredFile } = await import("./storage.js");
       const sizeBytes = await copyStoredFile(
-        `${resource.objectKey}/pending`,
+        `staging/${resource.objectKey}`,
         resource.objectKey,
       );
 
@@ -296,28 +296,34 @@ export const deleteResource: ResourceHandler = async (request, response) => {
   }
 
   try {
-    const resource = await prisma.resource.findFirst({
-      where: { id: resourceId, projectId },
-      select: { id: true, uploadedBy: true, objectKey: true },
-    });
+    // The same row lock is held by upload confirmation. A DELETE cannot race
+    // with publication, and no published file can be left behind after 204.
+    const result = await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<
+        { id: string; uploadedBy: string; objectKey: string }[]
+      >`
+        SELECT "id", "uploadedBy", "objectKey"
+        FROM "Resource"
+        WHERE "id" = ${resourceId} AND "projectId" = ${projectId}
+        FOR UPDATE
+      `;
+      const resource = rows[0];
+      if (!resource) return { status: 404, error: "Resource not found." };
+      if (resource.uploadedBy !== userId) {
+        return { status: 403, error: "Only the uploader can delete this resource." };
+      }
 
-    if (!resource) {
-      response.status(404).json({ error: "Resource not found." });
+      const { deleteStoredFile } = await import("./storage.js");
+      await deleteStoredFile(`staging/${resource.objectKey}`);
+      await deleteStoredFile(resource.objectKey);
+      await tx.resource.delete({ where: { id: resourceId } });
+      return { status: 204 };
+    }, { timeout: 15000, isolationLevel: "ReadCommitted" });
+
+    if (result.status !== 204) {
+      response.status(result.status).json({ error: result.error });
       return;
     }
-
-    if (resource.uploadedBy !== userId) {
-      response.status(403).json({ error: "Only the uploader can delete this resource." });
-      return;
-    }
-
-    const { deleteStoredFile } = await import("./storage.js");
-    await deleteStoredFile(resource.objectKey);
-
-    await prisma.resource.deleteMany({
-      where: { id: resourceId, projectId, uploadedBy: userId },
-    });
-
     response.status(204).end();
   } catch (error) {
     if (
