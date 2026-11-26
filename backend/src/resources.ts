@@ -313,6 +313,9 @@ export const deleteResource: ResourceHandler = async (request, response) => {
         return { status: 403, error: "Only the uploader can delete this resource." };
       }
 
+      const { assertStorageConfigured } = await import("./storage.js");
+      assertStorageConfigured();
+
       if (resource.status !== "DELETING") {
         await tx.resource.update({
           where: { id: resourceId },
