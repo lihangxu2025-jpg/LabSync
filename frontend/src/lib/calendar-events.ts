@@ -51,3 +51,12 @@ export function affectsCandidates(change: CalendarChange, weekStart: string): bo
   if (change.change === "meeting") return false;
   return change.change === "unknown" || change.weekStart === weekStart;
 }
+
+type CalendarView = { key: string; load: number };
+
+/** An older save for the visible week still invalidates its new snapshot. */
+export function availabilitySaveAction(saved: CalendarView, active: CalendarView, outcome: "saved" | "failed") {
+  if (saved.key !== active.key) return "ignore";
+  if (saved.load !== active.load) return "refresh";
+  return outcome === "saved" ? "apply" : "report-and-refresh";
+}

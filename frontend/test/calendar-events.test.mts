@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { affectsCalendarWeek, affectsCandidates, parseCalendarChange } from "../src/lib/calendar-events.ts";
+import { affectsCalendarWeek, affectsCandidates, availabilitySaveAction, parseCalendarChange } from "../src/lib/calendar-events.ts";
 
 test("parses the meeting and availability events the backend sends", () => {
   assert.deepEqual(parseCalendarChange('{"change":"meeting"}'), { change: "meeting" });
@@ -29,4 +29,15 @@ test("suggested times reread only for saved availability of their week, or an un
   assert.equal(affectsCandidates({ change: "unknown" }, week), true);
   assert.equal(affectsCandidates({ change: "availability", weekStart: "2026-11-23" }, week), false);
   assert.equal(affectsCandidates({ change: "meeting" }, week), false);
+});
+
+test("an uncertain save reconciles the reopened week without applying the old view's result", () => {
+  const saved = { key: "project|2026-11-16", load: 1 };
+  const otherWeek = { key: "project|2026-11-23", load: 2 };
+  const reopened = { key: saved.key, load: 3 };
+  assert.equal(availabilitySaveAction(saved, saved, "saved"), "apply");
+  assert.equal(availabilitySaveAction(saved, saved, "failed"), "report-and-refresh");
+  assert.equal(availabilitySaveAction(saved, otherWeek, "failed"), "ignore");
+  assert.equal(availabilitySaveAction(saved, reopened, "failed"), "refresh");
+  assert.equal(availabilitySaveAction(saved, reopened, "saved"), "refresh");
 });

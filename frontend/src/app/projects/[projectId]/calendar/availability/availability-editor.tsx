@@ -10,7 +10,9 @@ import {
   selectTorontoMeetingRange, shiftWeek, type CalendarGridRange, type TorontoGridCell, type TorontoMeetingTime,
 } from "@/lib/toronto-time";
 import SignInLink from "@/components/auth/SignInLink";
-import { affectsCalendarWeek, parseCalendarChange } from "@/lib/calendar-events";
+import { affectsCalendarWeek, availabilitySaveAction, parseCalendarChange } from "@/lib/calendar-events";
+import { fetchCalendarUpdate, isRetryableCalendarStatus } from "@/lib/calendar-read";
+import { recoverCandidateInvitees, type CandidateErrorResponse } from "@/lib/candidate-view";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 import CalendarTimeline from "./calendar-timeline";
 
@@ -439,11 +441,11 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
    * 在实时变更、重新连接或本人会议写入后重新读取当前周。
    * 其他成员已保存的空闲、回复状态和会议会更新；当前用户在网格中尚未保存的修改保持不变。
    */
-  const refreshCalendar = useCallback(async (signal?: AbortSignal) => {
+  const refreshCalendar = useCallback(async (signal: AbortSignal) => {
     const sequence = ++calendarReads.current.started;
-    const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === activeViewKey;
+    const isCurrentView = () => !signal.aborted && activeViewKeyRef.current === activeViewKey;
     try {
-      const response = await fetch(calendarWeekPath, { cache: "no-store", signal });
+      const response = await fetchCalendarUpdate(calendarWeekPath, signal);
       if (!isCurrentView()) return false;
       if (response.status === 401 || response.status === 403) {
         showAccessIssue(response.status === 401 ? "unauthorized" : "forbidden");
@@ -535,37 +537,53 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setCandidateState("loading");
       setCandidateMessage("");
     }
-    fetch(`${calendarPath}/candidates?${query}`, {
-      cache: "no-store",
-      signal: controller.signal,
-    }).then(async (response) => {
+    const showCandidateError = (message: string) => {
+      candidateQueryLoaded.current = null;
+      setCandidates([]);
+      setHasFullAttendance(false);
+      setCandidateState("error");
+      setCandidateMessage(message);
+    };
+    fetchCalendarUpdate(`${calendarPath}/candidates?${query}`, controller.signal).then(async (response) => {
       // This read has no origin check, so 403 always means the membership is gone.
       // 该读取接口不做来源校验，因此 403 只表示成员资格已失效。
       if (response.status === 401) throw new CalendarAccessError("unauthorized");
       if (response.status === 403) throw new CalendarAccessError("forbidden");
-      const payload = (await response.json().catch(() => null)) as (CandidatesResponse & { error?: string }) | null;
+      const payload = (await response.json().catch(() => null)) as (CandidatesResponse & CandidateErrorResponse) | null;
+      if (controller.signal.aborted) return null;
+      const recovery = recoverCandidateInvitees(response.status, payload, visibleMemberIds);
+      if (recovery) {
+        candidateQueryLoaded.current = null;
+        setMembers(recovery.members);
+        setVisibleMemberIds((current) => current === visibleMemberIds ? recovery.ids : current);
+        setCandidateState("idle");
+        setCandidateMessage("");
+        return null;
+      }
+      if (!response.ok && !isRetryableCalendarStatus(response.status)) {
+        showCandidateError(responseMessage(response.status, payload?.error ?? "Could not load suggested times."));
+        return null;
+      }
       if (!response.ok || !payload) {
         throw new Error(responseMessage(response.status, payload?.error ?? "Could not load suggested times."));
       }
       return payload;
     }).then((payload) => {
-      if (controller.signal.aborted) return;
+      if (!payload || controller.signal.aborted) return;
       candidateQueryLoaded.current = queryKey;
       setCandidates(payload.candidates);
       setHasFullAttendance(payload.hasFullAttendance);
       setCandidateState("ready");
+      setCandidateMessage("");
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       if (error instanceof CalendarAccessError) {
         showAccessIssue(error.issue);
         return;
       }
-      if (hasResults) return;
-      candidateQueryLoaded.current = null;
-      setCandidates([]);
-      setHasFullAttendance(false);
-      setCandidateState("error");
-      setCandidateMessage(error instanceof Error ? error.message : "Could not load suggested times.");
+      const message = error instanceof Error ? error.message : "Could not load suggested times.";
+      if (hasResults) setCandidateMessage(message);
+      else showCandidateError(message);
     });
     return () => controller.abort();
   }, [calendarPath, calendarRevision, duration, finderOpen, loadState, showAccessIssue, visibleMemberIds, weekStart]);
@@ -725,7 +743,10 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   async function saveAvailability() {
     if (saving || !currentUserId) return;
-    const saveLoad = calendarReads.current.latestLoad;
+    const savedView = { key: activeViewKey, load: calendarReads.current.latestLoad };
+    const saveAction = (outcome: "saved" | "failed") => availabilitySaveAction(savedView, {
+      key: activeViewKeyRef.current, load: calendarReads.current.latestLoad,
+    }, outcome);
     const clientId = calendarClientId.current ??= createCalendarClientId();
     const intervals = intervalsFromCells(selected);
     drag.current = null;
@@ -743,8 +764,9 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       await throwIfProjectAccessLost(projectId, response);
       const payload = (await response.json().catch(() => null)) as { intervals?: TimeRange[]; error?: string } | null;
       if (!response.ok) throw new Error(payload?.error ?? "Could not save availability.");
-      if (activeViewKeyRef.current !== activeViewKey) return;
-      if (calendarReads.current.latestLoad !== saveLoad) {
+      const action = saveAction("saved");
+      if (action === "ignore") return;
+      if (action === "refresh") {
         setCalendarRefresh((revision) => revision + 1);
         return;
       }
@@ -765,16 +787,19 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setSaveState("saved");
       setMessage(saved.length === 0 ? "Saved: no availability this week." : "Availability saved.");
     } catch (error) {
-      if (activeViewKeyRef.current !== activeViewKey || calendarReads.current.latestLoad !== saveLoad) return;
-      const issue = accessIssueOf(error);
-      if (issue) {
-        showAccessIssue(issue);
-        return;
+      const action = saveAction("failed");
+      if (action === "ignore") return;
+      if (action === "report-and-refresh") {
+        const issue = accessIssueOf(error);
+        if (issue) {
+          showAccessIssue(issue);
+          return;
+        }
+        setSaveState("error");
+        setMessage(error instanceof Error ? error.message : "Could not save availability.");
       }
-      setSaveState("error");
-      setMessage(error instanceof Error ? error.message : "Could not save availability.");
-      // A lost response can hide a committed save. Reconcile without discarding the draft.
-      // 响应丢失时保存可能已经提交，后台补读时保留草稿。
+      // A lost response can hide a committed save, including after reopening the same week.
+      // 响应丢失时保存可能已经提交，切回同一周后也需要补读。
       setCalendarRefresh((revision) => revision + 1);
     }
   }
@@ -857,7 +882,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       // 替换之前的 "Proposed meeting saved."，只显示最近一次的结果。
       setMeetingSave({ state: "idle", message: "" });
       setCancellationMessage("Proposed meeting cancelled.");
-      void refreshCalendar();
+      setCalendarRefresh((revision) => revision + 1);
     } catch (error) {
       const issue = accessIssueOf(error);
       if (activeViewKeyRef.current === cancelViewKey && issue) {
@@ -1026,6 +1051,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                         {visibleCount === 0 && <p className="mt-1 text-sm text-amber-800">Select at least one person in Members to see suggested times.</p>}
                         {candidateState === "loading" && <p className="mt-1 text-sm text-slate-600">Finding times…</p>}
                         {candidateState === "error" && <p className="mt-1 text-sm text-red-700" role="alert">{candidateMessage}</p>}
+                        {candidateState === "ready" && candidateMessage && (
+                          <p className="mt-1 text-sm text-amber-800">
+                            Suggested times may be out of date. {" "}
+                            <button type="button" className="font-medium underline" onClick={() => setCalendarRevision((revision) => revision + 1)}>
+                              Retry update
+                            </button>
+                          </p>
+                        )}
                         {candidateState === "ready" && candidates.length === 0 && (
                           <p className="mt-1 text-sm text-slate-600">No matching times found.</p>
                         )}

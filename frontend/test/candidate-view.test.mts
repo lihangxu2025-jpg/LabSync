@@ -4,6 +4,7 @@ import {
   currentCandidateView,
   keepsCandidateSubscription,
   nextCandidateView,
+  recoverCandidateInvitees,
   type CandidateOutcome,
   type CandidateView,
 } from "../src/lib/candidate-view.ts";
@@ -64,6 +65,30 @@ test("a network error during a background refresh also keeps the last results an
   page.finish(networkError);
   assert.equal(page.shown(), oneOfTwo.label);
   assert.equal(page.receivesEvents(), true);
+  assert.equal(page.view?.status === "ready" && page.view.refreshError, networkError.message);
+  page.finish({ kind: "success", results: twoOfTwo });
+  assert.equal(page.view?.status === "ready" && page.view.refreshError, undefined);
+});
+
+test("an invalid filter removes old suggestions instead of keeping them like a transient failure", () => {
+  const page = new ResultsPage("2026-12-14|60|alice,bob|0");
+  page.finish({ kind: "success", results: twoOfTwo });
+  page.finish({ kind: "rejected", message: "Every userId must belong to this project." });
+  assert.equal(page.shown(), "error");
+  assert.equal(page.receivesEvents(), false);
+});
+
+test("an invalid invitee response removes withdrawn members and preserves the other selections", () => {
+  const members = [
+    { userId: "alice", name: "Alice", hasSubmitted: true },
+    { userId: "claire", name: "Claire", hasSubmitted: false },
+  ];
+  const payload = { code: "INVALID_INVITEES", members };
+  assert.deepEqual(recoverCandidateInvitees(400, payload, ["alice", "bob"]), { ids: ["alice"], members });
+  assert.deepEqual(recoverCandidateInvitees(400, payload, ["bob"]), { ids: [], members });
+  assert.equal(recoverCandidateInvitees(400, payload, ["alice"]), null);
+  assert.equal(recoverCandidateInvitees(400, { error: "Invalid duration." }, ["alice", "bob"]), null);
+  assert.equal(recoverCandidateInvitees(500, payload, ["alice", "bob"]), null);
 });
 
 test("a failed first load still shows the error with Try again", () => {

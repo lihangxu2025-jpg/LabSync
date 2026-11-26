@@ -101,6 +101,14 @@ const getCandidates: ProjectHandler = async (request, response) => {
     response.status(403).json({ error: "Project membership is required." });
     return;
   }
+  if ("invalidInvitees" in candidates) {
+    response.status(400).json({
+      error: "Every userId must belong to this project.",
+      code: "INVALID_INVITEES",
+      members: candidates.members,
+    });
+    return;
+  }
   response.json(candidates);
 };
 

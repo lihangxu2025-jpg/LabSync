@@ -654,6 +654,26 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     await request(groupA, "/candidates?weekStart=2026-12-22&durationMinutes=60", a, 400);
   });
 
+  await t.test("returns the current roster when a selected invitee leaves the project", async () => {
+    const withdrawn = await register("Withdrawn");
+    const week = "2027-04-19";
+    const query = `/candidates?weekStart=${week}&durationMinutes=60&userIds=${a.userId},${withdrawn.userId}`;
+    await db.query('INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)', [groupA, withdrawn.userId]);
+    try {
+      const before = await request(groupA, query, a, 200);
+      assert.deepEqual(before.inviteeIds, [a.userId, withdrawn.userId].sort());
+    } finally {
+      await db.query('DELETE FROM "ProjectMember" WHERE "projectId" = $1 AND "userId" = $2', [groupA, withdrawn.userId]);
+    }
+
+    const rejected = await request(groupA, query, a, 400);
+    assert.equal(rejected.code, "INVALID_INVITEES");
+    assert.deepEqual(rejected.members, (await read(groupA, a, week)).members);
+    assert.ok(rejected.members.every(({ userId }) => userId !== withdrawn.userId));
+    const repaired = await request(groupA, `/candidates?weekStart=${week}&durationMinutes=60&userIds=${a.userId}`, a, 200);
+    assert.deepEqual(repaired.inviteeIds, [a.userId]);
+  });
+
   await t.test("explains stale candidates with the reply status of their own snapshot (Issue #8)", async () => {
     // Group A has A, B, "Overlap" (added earlier), and a new member who will submit an empty week.
     // Nobody has submitted for this week yet.
