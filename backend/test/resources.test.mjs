@@ -1025,9 +1025,9 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       }
     });
 
-    await t.test("retries deletion after a database delete fails", async () => {
-      const envKeys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
-      const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    await t.test("retries deletion after a storage failure", async () => {
+      const keys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
+      const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
       const endpoint = "http://127.0.0.1:19090";
       const id = "resource-delete-retry";
       await insertResource(id, projectA, "experiment-a", "Delete retry", "DATA", "AVAILABLE", 23);
@@ -1040,17 +1040,12 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
           S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
         });
-        await db.query(`CREATE OR REPLACE FUNCTION fail_resource_delete() RETURNS trigger AS $$
-          BEGIN
-            RAISE EXCEPTION 'simulated delete failure';
-          END; $$ LANGUAGE plpgsql`);
-        await db.query(`CREATE TRIGGER fail_resource_delete BEFORE DELETE ON "Resource"
-          FOR EACH ROW EXECUTE FUNCTION fail_resource_delete()`);
-
         const staged = nock(endpoint).delete(`/labsync-test/staging/${id}`).query(true).twice().reply(204);
-        const published = nock(endpoint).delete(`/labsync-test/${id}`).query(true).twice().reply(204);
-
+        const firstPublished = nock(endpoint).delete(`/labsync-test/${id}`).query(true)
+          .reply(403, "<Error><Code>AccessDenied</Code></Error>", { "content-type": "application/xml" });
+        const secondPublished = nock(endpoint).delete(`/labsync-test/${id}`).query(true).reply(204);
         assert.equal((await remove()).status, 503);
+        assert.ok(firstPublished.isDone());
         const hidden = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
         assert.equal(hidden.rows[0].status, "DELETING");
         const listing = await getResources(projectA, member.cookie);
@@ -1060,15 +1055,12 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         });
         assert.equal(download.status, 404);
 
-        await db.query('DROP TRIGGER fail_resource_delete ON "Resource"');
         assert.equal((await remove()).status, 204);
-        assert.ok(staged.isDone() && published.isDone());
-        const remaining = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
-        assert.equal(remaining.rows[0].status, "DELETING");
+        assert.ok(staged.isDone() && secondPublished.isDone());
+        const retained = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(retained.rows[0].status, "DELETING");
       } finally {
         nock.cleanAll();
-        await db.query('DROP TRIGGER IF EXISTS fail_resource_delete ON "Resource"');
-        await db.query('DROP FUNCTION IF EXISTS fail_resource_delete()');
         await db.query('DELETE FROM "Resource" WHERE id = $1', [id]);
         for (const [key, value] of Object.entries(previous)) {
           if (value === undefined) delete process.env[key];
@@ -1094,7 +1086,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         const missing = nock(endpoint).head(`/labsync-test/${id}`)
           .reply(404, "", { "x-amz-error-code": "NoSuchKey" });
         const source = nock(endpoint).head(`/labsync-test/staging/${id}`)
-          .reply(200, "", { etag: '"race-etag"', "content-length": "23" });
+          .reply(200, "", { etag: '"race-etag"', "content-length": "23", "content-type": "application/pdf" });
         const copy = nock(endpoint).put(`/labsync-test/${id}`).matchHeader("content-type", "application/pdf").query(true)
           .delay(150)
           .reply(() => {
