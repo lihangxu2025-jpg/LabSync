@@ -1,9 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import SignInLink from "@/components/auth/SignInLink";
 import { Card, CardContent } from "@/components/ui/card";
+import { affectsCandidates, parseCalendarChange } from "@/lib/calendar-events";
+import {
+  currentCandidateView,
+  keepsCandidateSubscription,
+  nextCandidateView,
+  type CandidateOutcome,
+  type CandidateView,
+} from "@/lib/candidate-view";
 import { cn } from "@/lib/utils";
 import { groupCandidateMembers, type AttendanceGroup, type MemberStatus } from "@/lib/candidate-attendance";
 import {
@@ -46,17 +54,7 @@ function initialDuration(value: string | null): Duration {
  */
 type Selection = { mode: "all" } | { mode: "custom"; ids: string[] };
 
-/**
- * Every view state carries the filter key it was loaded for. A result whose key differs from the
- * current filters is never rendered, so a slow older response cannot replace a newer one.
- * 每个视图状态都带有加载时对应的筛选键。键与当前筛选不一致的结果不会渲染，
- * 因此较慢的旧响应不会覆盖新结果。
- */
-type ViewState =
-  | { key: string; status: "ready"; results: CandidatesResponse }
-  | { key: string; status: "unauthorized" }
-  | { key: string; status: "forbidden" }
-  | { key: string; status: "error"; message: string };
+type ViewState = CandidateView<CandidatesResponse>;
 
 class RequestError extends Error {
   constructor(readonly status: number, message: string) {
@@ -100,6 +98,10 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
   const [roster, setRoster] = useState<Member[] | null>(null);
   const [view, setView] = useState<ViewState | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Bumped by live updates. It refetches with the current filters but is not part of the view key,
+  // so the results on screen stay until the refreshed ones arrive.
+  // 实时更新时递增。它按当前筛选重新获取，但不属于视图键，因此新结果到达前屏幕上的结果保持不变。
+  const [liveRevision, setLiveRevision] = useState(0);
 
   const selectionKey = selection.mode === "all" ? "all" : selection.ids.join(",");
   const noneSelected = selection.mode === "custom" && selection.ids.length === 0;
@@ -148,27 +150,57 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
     // even when only some members are invited. The cards read status only from this response.
     // 一次请求返回候选和全组回复状态，二者来自同一快照，即使只邀请了部分成员也包含全组。
     // 结果卡片只从这份响应读取回复状态。
+    const finish = (outcome: CandidateOutcome<CandidatesResponse>) =>
+      setView((previous) => nextCandidateView(previous, key, outcome));
     getJson<CandidatesResponse>(`${base}/candidates?${query}`, controller.signal).then((results) => {
       if (controller.signal.aborted) return;
       setRoster(results.members);
-      setView({ key, status: "ready", results });
+      finish({ kind: "success", results });
     }, (error: unknown) => {
       if (controller.signal.aborted) return;
       if (error instanceof RequestError && (error.status === 401 || error.status === 403)) {
+        // Names never outlive the access that revealed them.
+        // 失去访问权限后不再保留之前看到的姓名。
         setRoster(null);
-        setView({ key, status: error.status === 401 ? "unauthorized" : "forbidden" });
-      } else if (error instanceof RequestError) setView({ key, status: "error", message: error.message });
-      else setView({ key, status: "error", message: "Could not reach the server. Check your connection and try again." });
+        finish({ kind: error.status === 401 ? "unauthorized" : "forbidden" });
+      } else if (error instanceof RequestError) finish({ kind: "failure", message: error.message });
+      else finish({ kind: "failure", message: "Could not reach the server. Check your connection and try again." });
     });
     // Abort the previous request whenever a filter changes or the page unmounts.
     // 筛选条件变化或页面卸载时，取消上一次请求。
     return () => controller.abort();
     // The key already encodes every filter input, so the other values read above cannot be stale.
     // key 已包含全部筛选输入，因此上面读取的其他值不会过期。
-  }, [key, projectId]);
+  }, [key, projectId, liveRevision]);
 
-  const current = view?.key === key ? view : null;
+  const current = currentCandidateView(view, key);
   const accessDenied = current?.status === "unauthorized" || current?.status === "forbidden";
+  // Subscribe once results have loaded for a member; signed-out and nonmember views do not connect.
+  // 成员的结果加载后才订阅；未登录或非成员的视图不建立连接。
+  const canSubscribe = keepsCandidateSubscription(view);
+  const weekStartRef = useRef(weekStart);
+  weekStartRef.current = weekStart;
+
+  useEffect(() => {
+    if (!canSubscribe) return;
+    const stream = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/events`);
+    const refetch = () => setLiveRevision((revision) => revision + 1);
+    // The first connection and every reconnect reread, covering changes made while disconnected.
+    // 首次连接和每次重连都重新读取，补上断开期间的变更。
+    stream.addEventListener("open", refetch);
+    // Rankings use saved availability only, so reread for this week's availability, not for meetings.
+    // 排序只使用已保存的空闲，因此只在本周空闲变更时重新读取，会议变更不触发。
+    stream.addEventListener("calendar.changed", (event) => {
+      if (affectsCandidates(parseCalendarChange(event.data), weekStartRef.current)) refetch();
+    });
+    // Retry when the device comes back online, in case a reread failed while offline.
+    // 设备恢复联网时重试，以防离线期间的重新读取失败。
+    window.addEventListener("online", refetch);
+    return () => {
+      stream.close();
+      window.removeEventListener("online", refetch);
+    };
+  }, [canSubscribe, projectId]);
 
   function toggleMember(userId: string) {
     setSelection((previous) => {

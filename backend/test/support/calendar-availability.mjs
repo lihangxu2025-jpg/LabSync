@@ -404,6 +404,116 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.equal(frames.length, 4);
   });
 
+  await t.test("publishes committed availability changes with their week, and nothing for failed saves", async (live) => {
+    async function connect(projectId, user) {
+      const controller = new AbortController();
+      live.after(() => controller.abort());
+      const response = await fetch(`${origin}/api/projects/${projectId}/events`, {
+        headers: { Cookie: user.cookie },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+      });
+      assert.equal(response.status, 200);
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      async function readFrame() {
+        while (!buffer.includes("\n\n")) {
+          const { value, done } = await reader.read();
+          assert.equal(done, false, "the event stream should remain open");
+          buffer += value;
+        }
+        const end = buffer.indexOf("\n\n");
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        return frame;
+      }
+      assert.equal(await readFrame(), ": connected");
+      return readFrame;
+    }
+
+    const week = "2027-04-05";
+    const slot = { startsAt: "2027-04-06T14:00:00.000Z", endsAt: "2027-04-06T15:00:00.000Z" };
+    const availabilityChanged = `event: calendar.changed\ndata: {"change":"availability","weekStart":"${week}"}`;
+    const silence = Symbol("no event");
+    const readGroupA = await connect(groupA, b);
+    const readGroupB = await connect(groupB, a);
+    const nextGroupA = readGroupA();
+    const nextGroupB = readGroupB();
+
+    // Rejected saves publish nothing: bad input, a nonmember, an untrusted origin, and a rolled-back transaction.
+    // 被拒绝的保存不发通知：输入无效、非成员、来源不受信任，以及事务回滚。
+    await write(groupA, a, { weekStart: "2027-04-06", intervals: [slot] }, 400);
+    await write(groupB, b, { weekStart: week, intervals: [slot] }, 403);
+    await write(groupA, a, { weekStart: week, intervals: [slot] }, 403, "http://evil.example");
+    await db.query(`ALTER TABLE "AvailabilityInterval" ADD CONSTRAINT "test_availability_event_rollback"
+      CHECK ("startsAt" <> '${slot.startsAt}'::timestamptz) NOT VALID`);
+    const log = live.mock.method(console, "error", () => {});
+    try {
+      await write(groupA, a, { weekStart: week, intervals: [slot] }, 500);
+      assert.equal(log.mock.callCount(), 1);
+    } finally {
+      await db.query('ALTER TABLE "AvailabilityInterval" DROP CONSTRAINT "test_availability_event_rollback"');
+    }
+    assert.equal(await Promise.race([nextGroupA, delay(150, silence)]), silence);
+
+    // A committed save reaches the same project's subscribers with its week, and no other project.
+    // 成功提交的保存带着周次通知同一项目的订阅者，不通知其他项目。
+    await save(groupA, a, [slot], week);
+    assert.equal(await nextGroupA, availabilityChanged);
+    assert.deepEqual((await read(groupA, b, week)).availability, [{ userId: a.userId, ...slot }]);
+    assert.equal(await Promise.race([nextGroupB, delay(150, silence)]), silence);
+
+    // Clearing a week is also a committed change.
+    // 清空某周也是一次已提交的变更。
+    await save(groupA, a, [], week);
+    assert.equal(await readGroupA(), availabilityChanged);
+    assert.deepEqual((await read(groupA, b, week)).availability, []);
+  });
+
+  await t.test("an SSE subscriber coalesces availability and meeting updates by frame while paused", async () => {
+    const { publishAvailabilityChange, publishMeetingChange, subscribeToCalendar } = await import("../../dist/calendar/events.js");
+    const projectId = "sse-mixed-backpressure-test";
+    const frames = [];
+    let writable = true;
+    const response = Object.assign(new EventEmitter(), {
+      locals: { projectAccess: { projectId, userId: a.userId } },
+      destroyed: false,
+      writableEnded: false,
+      set() {},
+      flushHeaders() {},
+      write(frame) { frames.push(frame); return writable; },
+      destroy() { this.destroyed = true; this.emit("close"); },
+    });
+    const meeting = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
+    const week = (weekStart) => `event: calendar.changed\ndata: {"change":"availability","weekStart":"${weekStart}"}\n\n`;
+    subscribeToCalendar({ headers: {} }, response);
+    try {
+      writable = false;
+      publishAvailabilityChange(projectId, "2027-04-05");
+      publishAvailabilityChange(projectId, "2027-04-05");
+      publishMeetingChange(projectId);
+      publishAvailabilityChange(projectId, "2027-04-12");
+      publishMeetingChange(projectId);
+      publishAvailabilityChange(projectId, "2027-04-05");
+      assert.deepEqual(frames, [": connected\n\n", week("2027-04-05")]);
+
+      // Still paused after the first flushed frame: the rest wait for the next drain.
+      // 补发第一帧后仍需等待：其余帧留到下一次 drain。
+      response.emit("drain");
+      assert.deepEqual(frames.slice(2), [week("2027-04-05")]);
+      writable = true;
+      response.emit("drain");
+      // One frame per distinct change, in first-seen order, and nothing lost.
+      // 每种变更各一帧，按首次出现的顺序补发，不丢失。
+      assert.deepEqual(frames.slice(2), [week("2027-04-05"), meeting, week("2027-04-12")]);
+      response.emit("drain");
+      assert.equal(frames.length, 5);
+    } finally {
+      response.emit("close");
+    }
+    publishAvailabilityChange(projectId, "2027-04-05");
+    assert.equal(frames.length, 5);
+  });
+
   await t.test("serializes first submissions and replacements while preserving different members' writes", async () => {
     const week = "2026-11-30";
     const first = { startsAt: "2026-12-01T15:00:00.000Z", endsAt: "2026-12-01T16:00:00.000Z" };

@@ -2,7 +2,7 @@ import { Router, json, type ErrorRequestHandler } from "express";
 import { authBaseURL } from "../auth.js";
 import { requireProjectMember, type ProjectHandler } from "../project-access.js";
 import { parseCandidateQuery } from "./candidates.js";
-import { publishMeetingChange, subscribeToCalendar } from "./events.js";
+import { publishAvailabilityChange, publishMeetingChange, subscribeToCalendar } from "./events.js";
 import { cancelMeetingSlot, createMeetingSlot, readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
 import { CalendarInputError, parseAvailability, parseCalendarWeek, parseTimeInterval } from "./time.js";
 
@@ -31,6 +31,9 @@ const putAvailability: ProjectHandler = async (request, response) => {
     return;
   }
   response.json(saved);
+  // The transaction has committed; failed or rolled-back saves throw before this line and send nothing.
+  // 事务已提交；失败或回滚的保存会在此之前抛出异常，不发送通知。
+  publishAvailabilityChange(projectId, saved.weekStart);
 };
 
 /**

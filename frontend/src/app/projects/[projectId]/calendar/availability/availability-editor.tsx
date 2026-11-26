@@ -10,6 +10,7 @@ import {
   selectTorontoMeetingRange, shiftWeek, type CalendarGridRange, type TorontoGridCell, type TorontoMeetingTime,
 } from "@/lib/toronto-time";
 import SignInLink from "@/components/auth/SignInLink";
+import { affectsCalendarWeek, parseCalendarChange } from "@/lib/calendar-events";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 import CalendarTimeline from "./calendar-timeline";
 
@@ -86,6 +87,10 @@ function cellsFromIntervals(cells: readonly TorontoGridCell[], intervals: Calend
     }
   }
   return selected;
+}
+
+function sameCells(left: ReadonlySet<number>, right: ReadonlySet<number>) {
+  return left.size === right.size && [...left].every((cell) => right.has(cell));
 }
 
 function intervalsFromCells(selected: Set<number>) {
@@ -178,7 +183,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const [members, setMembers] = useState<CalendarMember[]>([]);
   const [availability, setAvailability] = useState<CalendarInterval[]>([]);
   const [meetingSlots, setMeetingSlots] = useState<MeetingSlot[]>([]);
-  const [meetingRefresh, setMeetingRefresh] = useState(0);
+  const [calendarRefresh, setCalendarRefresh] = useState(0);
   const [meetingDrafts, setMeetingDrafts] = useState<Record<string, MeetingDraft>>({});
   const [meetingSave, setMeetingSave] = useState<{ state: SaveState; message: string }>({ state: "idle", message: "" });
   const [cancellation, setCancellation] = useState<MeetingCancellation | null>(null);
@@ -213,13 +218,23 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const meetingsButton = useRef<HTMLButtonElement>(null);
   const meetingStartInput = useRef<HTMLInputElement>(null);
   const cancellationDialog = useRef<HTMLDialogElement>(null);
-  const meetingReads = useRef({ started: 0, applied: 0 });
+  // One sequence for every read of the shared week (meetings, roster, saved availability) and for local meeting
+  // writes, so a slower read never replaces data from a later read or a confirmed write.
+  // 共享周数据（会议、成员、已保存空闲）的每次读取和本地会议写入共用一个序号，
+  // 较慢的读取不会覆盖之后读取或写入确认的数据。
+  const calendarReads = useRef({ started: 0, applied: 0 });
+  // The current user's saved cells as last read from the server. A selection equal to this has no unsaved edits.
+  // 最近一次从服务端读取的当前用户已保存的格子。选择与之相同时表示没有未保存的修改。
+  const ownSavedCells = useRef<Set<number>>(new Set());
+  const candidateQueryLoaded = useRef<string | null>(null);
   const projectPath = `/api/projects/${encodeURIComponent(projectId)}`;
   const calendarPath = `${projectPath}/calendar`;
   const calendarWeekPath = `${calendarPath}?weekStart=${weekStart}`;
   const activeViewKey = `${projectId}|${weekStart}`;
   const activeViewKeyRef = useRef(activeViewKey);
   activeViewKeyRef.current = activeViewKey;
+  const weekStartRef = useRef(weekStart);
+  weekStartRef.current = weekStart;
 
   const { dates, cells } = useMemo(() => buildTorontoWeekGrid(weekStart), [weekStart]);
   const meetingDraft = meetingDrafts[weekStart] ?? emptyMeetingDraft;
@@ -256,12 +271,26 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     if (cancellation && dialog && !dialog.open) dialog.showModal();
   }, [cancellation]);
 
-  // A slower read must not replace proposals loaded by a later read or confirmed by a write.
-  // 较慢的读取结果不能覆盖后续读取或写入确认的会议。
-  const applyMeetingSlots = useCallback((sequence: number, meetings: MeetingSlot[]) => {
-    if (sequence < meetingReads.current.applied) return;
-    meetingReads.current.applied = sequence;
-    setMeetingSlots(meetings);
+  /**
+   * Apply the shared parts of a week read: meetings, roster with reply status, and everyone's saved availability.
+   * Returns false when a later read or a confirmed write has already been applied.
+   * 应用一次周读取中的共享数据：会议、带回复状态的成员名单，以及所有人已保存的空闲。
+   * 若之后的读取或已确认的写入已经应用，则返回 false。
+   */
+  const applySharedWeek = useCallback((sequence: number, calendar: CalendarResponse) => {
+    if (sequence < calendarReads.current.applied) return false;
+    calendarReads.current.applied = sequence;
+    const rosterIds = calendar.members.map((member) => member.userId);
+    setMeetingSlots(calendar.meetingSlots);
+    setMembers(calendar.members);
+    setAvailability(calendar.availability);
+    // Keep the member filter; drop only people who left the project.
+    // 保留成员筛选，只移除已离开项目的成员。
+    setVisibleMemberIds((current) => current === null ? rosterIds : current.filter((id) => rosterIds.includes(id)));
+    // Suggested times are refetched from the server, which ranks saved availability only.
+    // 推荐时段从服务端重新获取，服务端只根据已保存的空闲排序。
+    setCalendarRevision((revision) => revision + 1);
+    return true;
   }, []);
 
   /**
@@ -272,7 +301,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   const showAccessIssue = useCallback((issue: AccessIssue) => {
     drag.current = null;
     cancellationDialog.current?.close();
-    meetingReads.current.applied = ++meetingReads.current.started;
+    calendarReads.current.applied = ++calendarReads.current.started;
     setCancellation(null);
     setPanel(null);
     setPreviewCandidate(null);
@@ -281,6 +310,8 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     setAvailability([]);
     setMeetingSlots([]);
     setSelected(new Set());
+    ownSavedCells.current = new Set();
+    candidateQueryLoaded.current = null;
     setCandidates([]);
     setHasFullAttendance(false);
     setCandidateState("idle");
@@ -297,7 +328,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     requestedWeek = weekStart,
     afterSave = false,
   ): Promise<boolean> => {
-    const meetingRead = ++meetingReads.current.started;
+    const sequence = ++calendarReads.current.started;
     const requestKey = `${projectId}|${requestedWeek}`;
     const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === requestKey;
     if (isCurrentView()) {
@@ -329,14 +360,15 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       if (calendar.timeZone !== TIME_ZONE) throw new Error(`Unsupported calendar time zone: ${calendar.timeZone}`);
       if (!isCurrentView()) return false;
 
-      const rosterIds = calendar.members.map((member) => member.userId);
       setCurrentUserId(userId);
-      setMembers(calendar.members);
-      setAvailability(calendar.availability);
-      applyMeetingSlots(meetingRead, calendar.meetingSlots);
-      setSelected(cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === userId)));
-      setVisibleMemberIds((current) => current === null ? rosterIds : current.filter((id) => rosterIds.includes(id)));
-      setCalendarRevision((revision) => revision + 1);
+      // A full load (opening a week, retrying, or after this user's own save) resets the grid to what is saved.
+      // If a newer live read already applied, keep its shared data and its copy of this user's saved cells.
+      // 完整加载（打开某周、重试或本人保存后）会把网格重置为已保存的内容。
+      // 若较新的实时读取已经应用，则保留它的共享数据及其中当前用户已保存的格子。
+      if (applySharedWeek(sequence, calendar)) {
+        ownSavedCells.current = cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === userId));
+      }
+      setSelected(new Set(ownSavedCells.current));
       setAccessIssue(null);
       setLoadState("ready");
       return true;
@@ -355,7 +387,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       setMessage(afterSave ? `Availability was saved, but the calendar could not be refreshed. ${detail}` : detail);
       return false;
     }
-  }, [applyMeetingSlots, calendarPath, cells, projectId, showAccessIssue, weekStart]);
+  }, [applySharedWeek, calendarPath, cells, projectId, showAccessIssue, weekStart]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -363,8 +395,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
     return () => controller.abort();
   }, [loadCalendar, weekStart]);
 
-  const refreshMeetingSlots = useCallback(async (signal?: AbortSignal) => {
-    const sequence = ++meetingReads.current.started;
+  /**
+   * Reread the current week after a live change, a reconnect, or this user's meeting write.
+   * Other members' saved availability, reply status, and meetings update; this user's unsaved grid edits stay.
+   * 在实时变更、重新连接或本人会议写入后重新读取当前周。
+   * 其他成员已保存的空闲、回复状态和会议会更新；当前用户在网格中尚未保存的修改保持不变。
+   */
+  const refreshCalendar = useCallback(async (signal?: AbortSignal) => {
+    const sequence = ++calendarReads.current.started;
     const isCurrentView = () => !signal?.aborted && activeViewKeyRef.current === activeViewKey;
     try {
       const response = await fetch(calendarWeekPath, { cache: "no-store", signal });
@@ -375,35 +413,60 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       }
       if (!response.ok) return false;
       const calendar = (await response.json()) as CalendarResponse;
-      if (!isCurrentView()) return false;
-      applyMeetingSlots(sequence, calendar.meetingSlots);
+      if (!isCurrentView() || calendar.timeZone !== TIME_ZONE) return false;
+      if (!applySharedWeek(sequence, calendar)) return true;
+      const previousSaved = ownSavedCells.current;
+      const saved = cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === currentUserId));
+      ownSavedCells.current = saved;
+      // Follow the server only when the grid has no unsaved edits (for example after saving in another tab).
+      // A selection that differs from what was saved is a draft; never clear or submit it.
+      // 只有网格没有未保存修改时才跟随服务端（例如在另一个标签页保存后）。
+      // 与已保存内容不同的选择是草稿，不清除也不自动提交。
+      setSelected((current) => sameCells(current, previousSaved) ? new Set(saved) : current);
       return true;
     } catch {
       return false;
     }
-  }, [activeViewKey, applyMeetingSlots, calendarWeekPath, showAccessIssue]);
+  }, [activeViewKey, applySharedWeek, calendarWeekPath, cells, currentUserId, showAccessIssue]);
 
   useEffect(() => {
     if (!currentUserId) return;
     const stream = new EventSource(`${projectPath}/events`);
-    const requestRefresh = () => setMeetingRefresh((current) => current + 1);
+    const requestRefresh = () => setCalendarRefresh((current) => current + 1);
     // The initial connection and reconnects both close gaps where events could have been missed.
-    // 首次连上和每次重连都补读，取回断开期间的会议记录。
+    // 首次连上和每次重连都补读，取回断开期间的空闲和会议变更。
     stream.addEventListener("open", requestRefresh);
-    stream.addEventListener("calendar.changed", requestRefresh);
-    return () => stream.close();
+    // Availability saved for another week does not change this view; meetings may span weeks.
+    // 其他周的空闲保存不影响当前视图；会议可能跨周，因此总是补读。
+    stream.addEventListener("calendar.changed", (event) => {
+      if (affectsCalendarWeek(parseCalendarChange(event.data), weekStartRef.current)) requestRefresh();
+    });
+    // A reread that failed while the device was offline is retried when the connection comes back,
+    // even if the event stream itself stayed open.
+    // 设备离线期间失败的补读会在恢复联网后重试，即使事件流本身没有断开。
+    window.addEventListener("online", requestRefresh);
+    return () => {
+      stream.close();
+      window.removeEventListener("online", requestRefresh);
+    };
   }, [currentUserId, projectPath]);
 
   useEffect(() => {
-    if (meetingRefresh === 0 || loadState !== "ready") return;
+    if (calendarRefresh === 0 || loadState !== "ready") return;
     const controller = new AbortController();
-    void refreshMeetingSlots(controller.signal);
+    void refreshCalendar(controller.signal);
     return () => controller.abort();
-  }, [loadState, meetingRefresh, refreshMeetingSlots]);
+  }, [loadState, calendarRefresh, refreshCalendar]);
 
   useEffect(() => {
-    if (!finderOpen || loadState !== "ready" || visibleMemberIds === null) return;
+    // Results kept while the finder was closed may be stale, so reopening shows the loading state again.
+    // 查找面板关闭期间保留的结果可能已过期，重新打开时再次显示加载状态。
+    if (!finderOpen || loadState !== "ready" || visibleMemberIds === null) {
+      candidateQueryLoaded.current = null;
+      return;
+    }
     if (visibleMemberIds.length === 0) {
+      candidateQueryLoaded.current = null;
       setCandidateState("idle");
       setCandidates([]);
       setHasFullAttendance(false);
@@ -418,8 +481,16 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       userIds: [...visibleMemberIds].sort().join(","),
       limit: "5",
     });
-    setCandidateState("loading");
-    setCandidateMessage("");
+    const queryKey = query.toString();
+    // A live refresh of the same week, length, and members keeps the current list until the new one arrives.
+    // A changed filter shows the loading state, and aborting the previous request keeps its result off screen.
+    // 同一周、时长和成员的实时刷新在新结果到达前保留当前列表。
+    // 筛选变化时显示加载状态；上一次请求会被取消，其结果不会显示。
+    if (candidateQueryLoaded.current !== queryKey) {
+      candidateQueryLoaded.current = null;
+      setCandidateState("loading");
+      setCandidateMessage("");
+    }
     fetch(`${calendarPath}/candidates?${query}`, {
       cache: "no-store",
       signal: controller.signal,
@@ -435,6 +506,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       return payload as CandidatesResponse;
     }).then((payload) => {
       if (controller.signal.aborted) return;
+      candidateQueryLoaded.current = queryKey;
       setCandidates(payload.candidates);
       setHasFullAttendance(payload.hasFullAttendance);
       setCandidateState("ready");
@@ -444,6 +516,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         showAccessIssue(error.issue);
         return;
       }
+      candidateQueryLoaded.current = null;
       setCandidates([]);
       setHasFullAttendance(false);
       setCandidateState("error");
@@ -596,6 +669,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
   function updateVisibleMembers(ids: string[]) {
     setVisibleMemberIds(ids);
     setPreviewCandidate(null);
+    candidateQueryLoaded.current = null;
     setCandidateState("idle");
   }
 
@@ -660,7 +734,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       }
       const meeting = (await response.json()) as MeetingSlot;
       if (activeViewKeyRef.current !== saveViewKey) return;
-      meetingReads.current.applied = ++meetingReads.current.started;
+      calendarReads.current.applied = ++calendarReads.current.started;
       setMeetingSlots((current) => current.some(({ id }) => id === meeting.id)
         ? current
         : [...current, meeting].sort((left, right) => left.startsAt.localeCompare(right.startsAt)));
@@ -675,7 +749,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
       return;
     }
 
-    const refreshed = await refreshMeetingSlots();
+    const refreshed = await refreshCalendar();
     if (activeViewKeyRef.current !== saveViewKey) return;
     setMeetingSave({
       state: "saved",
@@ -709,14 +783,14 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
         throw new Error(payload?.error ?? "Could not cancel the proposed meeting.");
       }
       if (activeViewKeyRef.current !== cancelViewKey) return;
-      meetingReads.current.applied = ++meetingReads.current.started;
+      calendarReads.current.applied = ++calendarReads.current.started;
       setMeetingSlots((current) => current.filter(({ id }) => id !== meeting.id));
       dismissCancellation();
       // Replace an earlier "Proposed meeting saved." so only the latest result is shown.
       // 替换之前的 "Proposed meeting saved."，只显示最近一次的结果。
       setMeetingSave({ state: "idle", message: "" });
       setCancellationMessage("Proposed meeting cancelled.");
-      void refreshMeetingSlots();
+      void refreshCalendar();
     } catch (error) {
       const issue = accessIssueOf(error);
       if (activeViewKeyRef.current === cancelViewKey && issue) {

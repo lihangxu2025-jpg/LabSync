@@ -2,18 +2,39 @@ import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../auth.js";
 import { findProjectMembership, type ProjectHandler } from "../project-access.js";
 
-const subscriptions = new Map<string, Set<() => void>>();
+const subscriptions = new Map<string, Set<(frame: string) => void>>();
 const heartbeatMs = 20_000;
+
+/**
+ * Every change uses the calendar.changed event; data.change says what changed so clients can choose what to
+ * reread. Meeting changes can span weeks, so they carry no week. Availability belongs to one week.
+ * 所有变更都使用 calendar.changed 事件，data.change 说明变更类型，客户端据此决定重新读取哪些数据。
+ * 会议可能跨周，因此不带周次；空闲时间属于某一周，因此带上 weekStart。
+ */
 const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
+const availabilityChanged = (weekStart: string) =>
+  `event: calendar.changed\ndata: ${JSON.stringify({ change: "availability", weekStart })}\n\n`;
+
+function publish(projectId: string, frame: string) {
+  for (const notify of subscriptions.get(projectId) ?? []) {
+    notify(frame);
+  }
+}
 
 /**
  * Broadcast after a meeting creation or cancellation commits.
  * 会议新建或取消提交到数据库后广播给同组成员。
  */
 export function publishMeetingChange(projectId: string) {
-  for (const notify of subscriptions.get(projectId) ?? []) {
-    notify();
-  }
+  publish(projectId, meetingChanged);
+}
+
+/**
+ * Broadcast after a member's availability for one week commits. Callers publish only after a successful write.
+ * 某位成员某一周的空闲时间提交到数据库后广播。调用方只在写入成功后发布。
+ */
+export function publishAvailabilityChange(projectId: string, weekStart: string) {
+  publish(projectId, availabilityChanged(weekStart));
 }
 
 /**
@@ -23,11 +44,15 @@ export function publishMeetingChange(projectId: string) {
 export const subscribeToCalendar: ProjectHandler = (request, response) => {
   if (response.destroyed) return;
   const { projectId, userId } = response.locals.projectAccess;
-  const subscribers = subscriptions.get(projectId) ?? new Set<() => void>();
+  const subscribers = subscriptions.get(projectId) ?? new Set<(frame: string) => void>();
   let heartbeat: ReturnType<typeof setTimeout>;
   let closed = false;
   let waitingForDrain = false;
-  let pendingMeetingChange = false;
+  // Frames held back while writes are paused. Identical frames ask for the same reread, so a Set keeps one each:
+  // at most one meeting change and one availability change per week, in first-seen order.
+  // 写入暂停期间积压的帧。相同的帧对应同一次重新读取，因此用 Set 去重：
+  // 最多保留一条会议变更，以及每周一条空闲变更，并按首次出现的顺序补发。
+  const pending = new Set<string>();
 
   function send(frame: string) {
     if (!closed && !response.destroyed && !response.writableEnded) {
@@ -37,23 +62,23 @@ export const subscribeToCalendar: ProjectHandler = (request, response) => {
     }
   }
 
-  function notify() {
+  function notify(frame: string) {
     if (waitingForDrain) {
-      // All meeting events invalidate the same calendar snapshot, so keep just one.
-      // 会议变更都只通知客户端重读周历，积压时合并为一条。
-      pendingMeetingChange = true;
+      pending.add(frame);
       return;
     }
-    send(meetingChanged);
+    send(frame);
   }
 
   function resumeWrites() {
     waitingForDrain = false;
-    if (pendingMeetingChange) {
-      // Flush the change accumulated while paused. The earlier frame was already handed to Node.
-      // 补发暂停期间积累的变更。之前的帧已交给 Node。
-      pendingMeetingChange = false;
-      notify();
+    // Flush the changes accumulated while paused, stopping again if Node asks to wait.
+    // The earlier frame was already handed to Node.
+    // 补发暂停期间积累的变更，如果 Node 再次要求等待就暂停。之前的帧已交给 Node。
+    for (const frame of pending) {
+      pending.delete(frame);
+      send(frame);
+      if (waitingForDrain) break;
     }
   }
 
