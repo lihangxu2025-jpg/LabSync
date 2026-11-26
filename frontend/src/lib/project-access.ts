@@ -2,16 +2,25 @@
  * Decide whether a failed project API response means the person lost access to the whole project.
  * 判断项目接口的失败响应是否表示用户已失去整个项目的访问权限。
  *
- * A 401 always means the session is gone. A 403 from a project write is ambiguous: the backend also
- * uses it for an untrusted request origin and for actions limited to one member, such as cancelling
- * someone else's meeting or deleting someone else's file. So a write's 403 is checked against a
- * protected project read, and only a failed read counts as lost access.
- * 401 始终表示会话已失效。项目写操作的 403 含义不唯一：后端也会因请求来源不受信任，
- * 或因操作仅限特定成员（例如取消他人发起的会议、删除他人上传的文件）而返回 403。
- * 因此写操作的 403 会用受保护的项目读取接口复核，只有读取也失败时才视为失去访问权限。
+ * A 401 always means the session is gone. A 403 whose body is the backend's membership error is lost access
+ * on its own. Any other 403 from a project write is ambiguous: the backend also uses it for an untrusted
+ * request origin and for actions limited to one member, such as cancelling someone else's meeting or deleting
+ * someone else's file. Only those are checked against a protected project read, and only a failed read
+ * counts as lost access.
+ * 401 始终表示会话已失效。正文为后端成员资格错误的 403 本身就表示失去访问权限。
+ * 项目写操作的其他 403 含义不唯一：后端也会因请求来源不受信任，或因操作仅限特定成员
+ * （例如取消他人发起的会议、删除他人上传的文件）而返回 403。只有这些 403 会用受保护的项目读取接口复核，
+ * 读取也失败时才视为失去访问权限。
  */
 
 export type AccessIssue = "unauthorized" | "forbidden";
+
+/**
+ * The exact error the backend sends when the current user is not a project member
+ * (requireProjectMember and the calendar writes that recheck membership inside their transaction).
+ * 当前用户不是项目成员时后端返回的错误原文（来自 requireProjectMember，以及在事务内复核成员资格的周历写操作）。
+ */
+export const MEMBERSHIP_REQUIRED_ERROR = "Project membership is required.";
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -74,10 +83,26 @@ export async function recheckProjectAccess(projectId: string, fetchImpl: Fetch =
 }
 
 /**
- * Classify a project API response: "unauthorized" for 401, "forbidden" for a 403 confirmed by the
- * membership check, otherwise null so the operation's own message is shown.
- * 对项目接口响应分类：401 返回 "unauthorized"；经成员资格复核确认的 403 返回 "forbidden"；
- * 其他情况返回 null，由调用方显示该操作自己的提示。
+ * Whether a 403 body is the backend's explicit membership error. Reads a clone, so callers can still read
+ * the original body for an operation's own message.
+ * 判断 403 正文是否为后端明确的成员资格错误。读取的是副本，调用方仍可读取原始正文获取操作自身的提示。
+ */
+async function deniesMembership(response: Response): Promise<boolean> {
+  try {
+    const body = (await response.clone().json()) as { error?: unknown } | null;
+    return body?.error === MEMBERSHIP_REQUIRED_ERROR;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Classify a project API response: "unauthorized" for 401; "forbidden" for a 403 that states the membership
+ * error, or for another 403 confirmed by the membership check; otherwise null so the operation's own message
+ * is shown. An explicit membership 403 never calls /members, so a failing check cannot keep stale data on screen.
+ * 对项目接口响应分类：401 返回 "unauthorized"；明确为成员资格错误的 403，或经成员资格复核确认的其他 403，
+ * 返回 "forbidden"；其他情况返回 null，由调用方显示该操作自己的提示。明确的成员资格 403 不会请求 /members，
+ * 因此复核失败也不会让旧数据留在屏幕上。
  */
 export async function projectAccessIssue(
   projectId: string,
@@ -87,6 +112,7 @@ export async function projectAccessIssue(
   if (response.ok || !isProjectApiResponse(response, projectId)) return null;
   if (response.status === 401) return "unauthorized";
   if (response.status !== 403) return null;
+  if (await deniesMembership(response)) return "forbidden";
   return recheckProjectAccess(projectId, fetchImpl);
 }
 

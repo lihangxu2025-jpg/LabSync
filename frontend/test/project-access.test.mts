@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { ProjectAccessError, projectAccessIssue, recheckProjectAccess, throwIfProjectAccessLost } from "../src/lib/project-access.ts";
+
+// The backend's membership error. The last test checks that the frontend module and the backend use this text.
+// 后端的成员资格错误原文。最后一项测试确认前端模块和后端使用的是同一段文字。
+const MEMBERSHIP_REQUIRED_ERROR = "Project membership is required.";
 
 // The helper runs in the browser, where same-origin API responses carry the page's origin.
 // 该函数在浏览器中运行，同源接口响应的地址带有页面的源地址。
@@ -35,11 +40,12 @@ test("401 from a project write means the session is gone, without a membership c
   assert.equal(check.calls.length, 0);
 });
 
-test("403 confirmed by the protected member read means membership was lost", async () => {
-  // Alice saw the calendar, was removed from the project, then pressed Save.
+test("an ambiguous 403 confirmed by the protected member read means membership was lost", async () => {
+  // Alice was removed from the project, then tried to cancel her meeting. The cancel 403 alone could also
+  // mean "not the proposer", so the member read decides.
   const check = membersRead(403);
-  const save = response(403, `${api}/calendar/availability`, "Project membership is required.");
-  assert.equal(await projectAccessIssue(PROJECT, save, check.fetchImpl), "forbidden");
+  const cancel = response(403, `${api}/calendar/meetings/m1`, "Only a current project member who proposed the meeting can cancel it.");
+  assert.equal(await projectAccessIssue(PROJECT, cancel, check.fetchImpl), "forbidden");
   assert.equal(check.calls.length, 1);
   assert.equal(check.calls[0].url, `/api/projects/${encodeURIComponent(PROJECT)}/members`);
   assert.equal(check.calls[0].init?.credentials, "same-origin");
@@ -112,4 +118,85 @@ test("throwIfProjectAccessLost throws only for lost access", async () => {
     (error) => error instanceof ProjectAccessError && error.issue === "unauthorized",
   );
   await throwIfProjectAccessLost(PROJECT, response(403, `${api}/resources/r1`), membersRead(200).fetchImpl);
+});
+
+// Review 4712654660: a write that explicitly denies membership must not depend on the /members check.
+// Review 4712654660：明确拒绝成员资格的写请求不能依赖 /members 复核。
+
+const calendarWrites = [
+  `${api}/calendar/availability`,
+  `${api}/calendar/meetings`,
+  `${api}/calendar/meetings/m1`,
+];
+const resourceWrites = [
+  `${api}/experiments`,
+  `${api}/resources/uploads`,
+  `${api}/resources/r1/complete`,
+  `${api}/resources/r1`,
+  `${api}/resources/r1/download`,
+  `${api}/resources`,
+];
+
+test("an explicit membership 403 is forbidden without calling /members, even when /members would fail", async () => {
+  for (const failure of [503, "network-error"] as const) {
+    for (const url of [...calendarWrites, ...resourceWrites]) {
+      const check = membersRead(failure);
+      const denied = response(403, url, MEMBERSHIP_REQUIRED_ERROR);
+      assert.equal(await projectAccessIssue(PROJECT, denied, check.fetchImpl), "forbidden", `${failure} ${url}`);
+      assert.equal(check.calls.length, 0, `/members must not be called: ${failure} ${url}`);
+    }
+  }
+});
+
+test("calendar and resource callers get ProjectAccessError(forbidden), which sends them to their clearing path", async () => {
+  // Both pages call throwIfProjectAccessLost and route ProjectAccessError to showAccessIssue, which clears the
+  // roster, calendar, and suggestions (calendar) or experiments and files (resources).
+  for (const url of [...calendarWrites, ...resourceWrites]) {
+    const check = membersRead(503);
+    await assert.rejects(
+      throwIfProjectAccessLost(PROJECT, response(403, url, MEMBERSHIP_REQUIRED_ERROR), check.fetchImpl),
+      (error) => error instanceof ProjectAccessError && error.issue === "forbidden",
+      url,
+    );
+    assert.equal(check.calls.length, 0, url);
+  }
+});
+
+test("classifying a 403 leaves the original body readable for the operation's own message", async () => {
+  const denied = response(403, `${api}/calendar/availability`, MEMBERSHIP_REQUIRED_ERROR);
+  await projectAccessIssue(PROJECT, denied, membersRead(503).fetchImpl);
+  assert.deepEqual(await denied.json(), { error: MEMBERSHIP_REQUIRED_ERROR });
+
+  const refused = response(403, `${api}/resources/r1`, "Only the uploader can delete this resource.");
+  await projectAccessIssue(PROJECT, refused, membersRead(200).fetchImpl);
+  assert.deepEqual(await refused.json(), { error: "Only the uploader can delete this resource." });
+});
+
+test("an ambiguous 403 still uses the /members check, and a failing check keeps the operation error", async () => {
+  const ambiguous: [string, () => Response][] = [
+    ["origin", () => response(403, `${api}/calendar/availability`, "A trusted request origin is required.")],
+    ["cancel", () => response(403, `${api}/calendar/meetings/m1`, "Only a current project member who proposed the meeting can cancel it.")],
+    ["delete", () => response(403, `${api}/resources/r1`, "Only the uploader can delete this resource.")],
+    ["complete", () => response(403, `${api}/resources/r1/complete`, "Only the uploader can complete this upload.")],
+    ["no error field", () => response(403, `${api}/calendar/availability`)],
+    ["non-JSON body", () => Object.defineProperty(new Response("<html>Forbidden</html>", { status: 403 }), "url", { value: `${api}/experiments` })],
+  ];
+  for (const [name, make] of ambiguous) {
+    for (const [members, expected] of [[403, "forbidden"], [200, null], [503, null], ["network-error", null]] as const) {
+      const check = membersRead(members);
+      assert.equal(await projectAccessIssue(PROJECT, make(), check.fetchImpl), expected, `${name} members=${members}`);
+      assert.equal(check.calls.length, 1, `${name} members=${members}`);
+    }
+  }
+});
+
+test("the membership error text matches what the backend sends and what the frontend compares", () => {
+  // If either side's wording changes, explicit membership 403s would silently fall back to the /members check.
+  // 若任一侧文案改变，明确的成员资格 403 会悄悄退回 /members 复核。
+  for (const file of ["../../backend/src/project-access.ts", "../../backend/src/calendar/routes.ts"]) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.ok(source.includes(`error: "${MEMBERSHIP_REQUIRED_ERROR}"`), file);
+  }
+  const frontend = readFileSync(new URL("../src/lib/project-access.ts", import.meta.url), "utf8");
+  assert.ok(frontend.includes(`MEMBERSHIP_REQUIRED_ERROR = "${MEMBERSHIP_REQUIRED_ERROR}"`));
 });
