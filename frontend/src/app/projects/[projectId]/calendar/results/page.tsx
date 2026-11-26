@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import CandidateResults from "@/components/calendar/CandidateResults";
-import AppHeader from "@/components/layout/AppHeader";
 import { currentTorontoMonday } from "@/lib/toronto-time";
 
 export const metadata: Metadata = { title: "Meeting results · LabSync" };
@@ -17,13 +16,10 @@ export default async function MeetingResultsPage({ params }: { params: Promise<{
   const { projectId } = await params;
 
   return (
-    <>
-      <AppHeader projectId={projectId} active="calendar" />
-      <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6 sm:py-10">
-        {/* Remount on project change and compute the default week once per request.
-            切换项目时重新挂载，默认周次在服务端按请求计算。 */}
-        <CandidateResults key={projectId} projectId={projectId} defaultWeekStart={currentTorontoMonday()} />
-      </main>
-    </>
+    <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6 sm:py-10">
+      {/* Remount on project change and compute the default week once per request.
+          切换项目时重新挂载，默认周次在服务端按请求计算。 */}
+      <CandidateResults key={projectId} projectId={projectId} defaultWeekStart={currentTorontoMonday()} />
+    </main>
   );
 }

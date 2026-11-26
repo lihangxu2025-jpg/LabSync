@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSelectedLayoutSegment } from "next/navigation";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 
@@ -23,7 +24,8 @@ function initialsOf(name: string) {
  * 项目页面共用的顶栏：logo（返回首页）、项目名称、分区标签和当前登录用户。
  * 顶栏只读取数据，访问错误仍由各页面自行提示。
  */
-export default function AppHeader({ projectId, active }: { projectId: string; active: AppSection }) {
+export default function AppHeader({ projectId }: { projectId: string }) {
+  const active = useSelectedLayoutSegment();
   const [projectName, setProjectName] = useState("");
   const [userName, setUserName] = useState("");
   const base = `/projects/${encodeURIComponent(projectId)}`;
@@ -68,11 +70,11 @@ export default function AppHeader({ projectId, active }: { projectId: string; ac
         )}
         <nav aria-label="Project sections" className="flex h-full shrink-0 items-stretch">
           {tabs.map((tab) => (
-            <Link key={tab.key} href={tab.href} aria-current={tab.key === active ? "page" : undefined}
+            <Link key={tab.key} href={tab.href} prefetch aria-current={tab.key === active ? "page" : undefined}
               className={cn(
-                "flex items-center border-b-2 px-2.5 text-sm whitespace-nowrap sm:px-3.5",
+                "flex items-center border-b-2 px-2.5 text-sm font-medium whitespace-nowrap sm:px-3.5",
                 tab.key === active
-                  ? "border-blue-600 font-medium text-slate-900"
+                  ? "border-blue-600 text-slate-900"
                   : "border-transparent text-slate-600 hover:text-slate-900",
               )}>
               {tab.label}

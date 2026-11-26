@@ -10,7 +10,6 @@ import {
   selectTorontoMeetingRange, shiftWeek, type CalendarGridRange, type TorontoGridCell, type TorontoMeetingTime,
 } from "@/lib/toronto-time";
 import SignInLink from "@/components/auth/SignInLink";
-import AppHeader from "@/components/layout/AppHeader";
 import { AvailabilitySaveEvents, availabilitySaveAction, parseCalendarChange } from "@/lib/calendar-events";
 import { isRetryableCalendarStatus, readCalendarUpdate } from "@/lib/calendar-read";
 import { recoverCandidateInvitees, type CandidateErrorResponse } from "@/lib/candidate-view";
@@ -975,7 +974,6 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   return (
     <>
-      <AppHeader projectId={projectId} active="calendar" />
       <main className="mx-auto max-w-[1600px] px-3 py-5 sm:px-7 sm:py-6"
         onKeyDown={(event) => {
           if (event.key === "Escape" && panel && !cancellationDialog.current?.open) {

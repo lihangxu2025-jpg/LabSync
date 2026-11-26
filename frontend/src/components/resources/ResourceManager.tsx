@@ -202,6 +202,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
   async function handleUpload(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (uploading) return;
 
     if (!uploadFile || !uploadTitle.trim() || !uploadType.trim()) {
       setUploadError("Select a file and enter its title and type.");
@@ -422,9 +423,6 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
     <>
       {heading}
 
-      {uploadMessage && (
-        <p role="status" className="mb-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{uploadMessage}</p>
-      )}
       {refreshFailed && (
         <p role="status" className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
           Could not update the file list. {" "}
@@ -463,12 +461,17 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
             <p className="mt-0.5 text-sm text-slate-600">
               {selected ? selected.description || "No description." : "Every file shared in this project."}
             </p>
-            {!loading && (
-              <p className="mt-2 flex gap-3 text-xs text-slate-500">
-                <span>{resources.length} {resources.length === 1 ? "file" : "files"}</span>
-                {totalBytes > 0 && <span>{formatBytes(totalBytes)}</span>}
+            <div className="mt-2 flex min-h-5 items-center justify-between gap-3 text-xs">
+              <p className="flex shrink-0 gap-3 text-slate-500">
+                {!loading && (
+                  <>
+                    <span>{resources.length} {resources.length === 1 ? "file" : "files"}</span>
+                    {totalBytes > 0 && <span>{formatBytes(totalBytes)}</span>}
+                  </>
+                )}
               </p>
-            )}
+              <p role="status" className="text-right text-emerald-700">{uploadMessage}</p>
+            </div>
           </div>
 
           {loading ? (
@@ -598,7 +601,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
       <dialog ref={uploadDialogRef} aria-labelledby="upload-dialog-title"
         onCancel={(event) => { if (uploading) event.preventDefault(); }}
         className="m-auto w-[calc(100vw-2rem)] max-w-lg rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/45">
-        <form onSubmit={handleUpload}>
+        <form onSubmit={handleUpload} aria-busy={uploading}>
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
             <h2 id="upload-dialog-title" className="font-semibold">Upload a file</h2>
             <button type="button" aria-label="Close" disabled={uploading} onClick={() => uploadDialogRef.current?.close()}
@@ -615,22 +618,29 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
                 setUploadFile(file);
                 setUploadTitle(file.name);
               }}
-              className="block cursor-pointer rounded-xl border-[1.5px] border-dashed border-blue-200 bg-blue-50/50 px-4 py-6 text-center text-sm text-slate-600 hover:border-blue-300">
-              <span aria-hidden="true" className="mb-1 block text-xl text-blue-600">↑</span>
-              Drag a file here or <span className="font-medium text-blue-700">choose a file</span>
-              <input id="upload-file" ref={fileInputRef} type="file" required disabled={uploading} className="sr-only"
+              className={cn(
+                "flex h-28 flex-col items-center justify-center gap-1 rounded-xl border-[1.5px] border-dashed border-blue-200 bg-blue-50/50 px-4 text-center text-sm text-slate-600 focus-within:border-blue-600",
+                uploading ? "cursor-wait" : "cursor-pointer hover:border-blue-300",
+              )}>
+              <span aria-hidden="true" className="text-xl text-blue-600">↑</span>
+              {uploadFile ? (
+                <>
+                  <span className="flex max-w-full items-center gap-2">
+                    <span className="truncate font-medium text-slate-900" title={uploadFile.name}>{uploadFile.name}</span>
+                    <span className="shrink-0 text-xs">{formatBytes(uploadFile.size)}</span>
+                  </span>
+                  <span className="text-xs font-medium text-blue-700">Choose another file</span>
+                </>
+              ) : (
+                <span>Drag a file here or <span className="font-medium text-blue-700">choose a file</span></span>
+              )}
+              <input id="upload-file" ref={fileInputRef} type="file" aria-label="Choose a file" required disabled={uploading} className="sr-only"
                 onChange={(event) => {
                   const file = event.target.files?.[0] ?? null;
                   setUploadFile(file);
                   setUploadTitle(file?.name ?? "");
                 }} />
             </label>
-            {uploadFile && (
-              <p className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm">
-                <span className="min-w-0 flex-1 truncate font-medium">{uploadFile.name}</span>
-                <span className="shrink-0 text-xs text-slate-500">{formatBytes(uploadFile.size)}</span>
-              </p>
-            )}
             <div>
               <label htmlFor="upload-title" className="mb-1.5 block text-sm font-medium">Resource title</label>
               <input id="upload-title" value={uploadTitle} onChange={(event) => setUploadTitle(event.target.value)}
@@ -664,8 +674,8 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
           </div>
           <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5">
             <button type="button" className={secondaryButton} disabled={uploading} onClick={() => uploadDialogRef.current?.close()}>Cancel</button>
-            <button type="submit" disabled={uploading || !uploadFile} className={primaryButton}>
-              {uploading ? "Uploading..." : "Upload file"}
+            <button type="submit" disabled={uploading || !uploadFile} className={cn(primaryButton, "min-w-28")}>
+              {uploading ? "Uploading…" : "Upload file"}
             </button>
           </div>
         </form>
@@ -676,7 +686,7 @@ export default function ResourceManager({ projectId }: ResourceManagerProps) {
 
 const secondaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
 const primaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-sm font-medium text-white enabled:hover:bg-blue-700 disabled:opacity-50";
-const inputClass = "block min-h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:opacity-60";
+const inputClass = "block min-h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm";
 const EXPERIMENT_COLORS = [
   "bg-teal-50 text-teal-800",
   "bg-orange-50 text-orange-800",
