@@ -23,7 +23,12 @@ type Resource = {
   createdAt?: string;
 };
 
-const uploadNoticeDelayMs = 250;
+type ResourceDeletion = Pick<Resource, "id" | "title"> & {
+  phase: "ready" | "pending" | "deleting";
+  error?: string;
+};
+
+const operationNoticeDelayMs = 250;
 
 export default function ResourceManager({ projectId }: { projectId: string }) {
   const visible = useSelectedLayoutSegment() === "resources";
@@ -65,19 +70,35 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const [uploadError, setUploadError] = useState("");
   const [uploadMessage, setUploadMessage] = useState("");
   const [createError, setCreateError] = useState("");
+  const [deletion, setDeletion] = useState<ResourceDeletion | null>(null);
+  const deleteInFlight = useRef(false);
   // Uploader names for the file table; the list still works if this read fails.
   // 文件表格中显示的上传者姓名；该读取失败时列表仍可正常使用。
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
   const [hasLoaded, setHasLoaded] = useState(false);
   const uploadDialogRef = useRef<HTMLDialogElement>(null);
   const experimentDialogRef = useRef<HTMLDialogElement>(null);
+  const deleteDialogRef = useRef<HTMLDialogElement>(null);
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
+  const resourceListTitleRef = useRef<HTMLHeadingElement>(null);
+  const deletePending = deletion !== null && deletion.phase !== "ready";
 
   useLayoutEffect(() => {
     if (!visible) {
       uploadDialogRef.current?.close();
       experimentDialogRef.current?.close();
+      deleteDialogRef.current?.close();
+      setDeletion(null);
     }
   }, [visible]);
+
+  useLayoutEffect(() => {
+    const dialog = deleteDialogRef.current;
+    if (visible && deletion && dialog && !dialog.open) {
+      dialog.showModal();
+      deleteCancelRef.current?.focus({ preventScroll: true });
+    }
+  }, [visible, deletion]);
 
   useEffect(() => {
     // Keep the current list visible while revalidating after a tab switch.
@@ -94,6 +115,8 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
    * 操作级 403（例如删除其他成员的文件）不会进入此函数。
    */
   function showAccessIssue(issue: AccessIssue) {
+    deleteDialogRef.current?.close();
+    setDeletion(null);
     loadedResourcePath.current = null;
     setExperiments([]);
     setResources([]);
@@ -131,6 +154,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
             loadedResourcePath.current = null;
             setExperiments([]);
             setResources([]);
+            setDeletion(null);
             setAccessIssue(statuses.includes(401) ? "unauthorized" : "forbidden");
           }
           return;
@@ -246,7 +270,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     }
 
     uploadInFlight.current = true;
-    const noticeTimer = window.setTimeout(() => setShowUploadProgress(true), uploadNoticeDelayMs);
+    const noticeTimer = window.setTimeout(() => setShowUploadProgress(true), operationNoticeDelayMs);
     setUploading(true);
     setUploadError("");
     setUploadMessage("");
@@ -353,10 +377,26 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     }
   }
 
-  async function handleDelete(resourceId: string) {
-    if (!window.confirm("Are you sure you want to delete this file?")) {
-      return;
-    }
+  function openDelete({ id, title }: Resource) {
+    if (!deleteInFlight.current) setDeletion({ id, title, phase: "ready" });
+  }
+
+  function closeDelete() {
+    if (deleteInFlight.current) return;
+    deleteDialogRef.current?.close();
+    setDeletion(null);
+  }
+
+  async function handleDelete(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!deletion || deleteInFlight.current) return;
+
+    const { id: resourceId, title } = deletion;
+    deleteInFlight.current = true;
+    setDeletion({ id: resourceId, title, phase: "pending" });
+    const noticeTimer = window.setTimeout(() => {
+      setDeletion((current) => current && { ...current, phase: "deleting" });
+    }, operationNoticeDelayMs);
 
     const base = `/api/projects/${encodeURIComponent(projectId)}/resources`;
 
@@ -376,18 +416,26 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         throw new Error("Could not delete the file.");
       }
 
-      setResources((current) =>
-        current.filter((resource) => resource.id !== resourceId),
-      );
+      if (deleteDialogRef.current?.open) {
+        deleteDialogRef.current.close();
+        resourceListTitleRef.current?.focus({ preventScroll: true });
+      }
+      setDeletion(null);
+      setResources((current) => current.filter((resource) => resource.id !== resourceId));
       setListRefresh((current) => current + 1);
     } catch (error) {
       if (error instanceof ProjectAccessError) {
         showAccessIssue(error.issue);
         return;
       }
-      window.alert(
-        error instanceof Error ? error.message : "Delete failed.",
-      );
+      setDeletion((current) => current && {
+        ...current,
+        phase: "ready",
+        error: error instanceof Error ? error.message : "Delete failed.",
+      });
+    } finally {
+      window.clearTimeout(noticeTimer);
+      deleteInFlight.current = false;
     }
   }
 
@@ -491,7 +539,9 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
         <section aria-labelledby="resource-list-title" className="min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="border-b border-slate-200 px-4 py-4 sm:px-5">
-            <h2 id="resource-list-title" className="text-lg font-semibold">{selected ? selected.name : "All resources"}</h2>
+            <h2 ref={resourceListTitleRef} id="resource-list-title" tabIndex={-1} className="text-lg font-semibold">
+              {selected ? selected.name : "All resources"}
+            </h2>
             <p className="mt-0.5 text-sm text-slate-600">
               {selected ? selected.description || "No description." : "Every file shared in this project."}
             </p>
@@ -591,7 +641,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
                               className="rounded-md px-2.5 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100">
                               Download
                             </button>
-                            <button type="button" onClick={() => void handleDelete(resource.id)}
+                            <button type="button" onClick={() => openDelete(resource)}
                               aria-label={`Delete ${resource.title}`}
                               className="rounded-md px-2.5 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50">
                               Delete
@@ -608,8 +658,35 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         </section>
       </div>
 
-      <dialog ref={experimentDialogRef} aria-labelledby="experiment-dialog-title"
-        className="m-auto w-[calc(100vw-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/45">
+      <dialog ref={deleteDialogRef} aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-description"
+        onCancel={(event) => { event.preventDefault(); closeDelete(); }}
+        className={cn(dialogClass, "max-w-md")}>
+        {deletion && (
+          <form onSubmit={handleDelete} aria-busy={deletePending}>
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <h2 id="delete-dialog-title" className="font-semibold">Delete file?</h2>
+              <button type="button" aria-label="Close" aria-disabled={deletePending || undefined} onClick={closeDelete}
+                className="grid size-8 place-items-center rounded-md text-slate-500 hover:bg-slate-100">✕</button>
+            </div>
+            <div className="space-y-3 px-5 py-4">
+              <p id="delete-dialog-description" className="text-sm text-slate-600">
+                This permanently removes <strong className="font-medium text-slate-900 [overflow-wrap:anywhere]">{deletion.title}</strong> from the project.
+              </p>
+              {deletion.error && <p role="alert" className="text-sm text-red-700">{deletion.error}</p>}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3.5">
+              <button type="button" ref={deleteCancelRef} className={secondaryButton} aria-disabled={deletePending || undefined}
+                onClick={closeDelete}>Cancel</button>
+              <button type="submit" aria-disabled={deletePending || undefined}
+                className={cn(primaryButton, "min-w-28 bg-red-600 enabled:hover:bg-red-700")}>
+                {deletion.phase === "deleting" ? "Deleting…" : "Delete file"}
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
+
+      <dialog ref={experimentDialogRef} aria-labelledby="experiment-dialog-title" className={cn(dialogClass, "max-w-md")}>
         <form onSubmit={handleCreateExperiment}>
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
             <h2 id="experiment-dialog-title" className="font-semibold">New experiment</h2>
@@ -643,7 +720,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
       <dialog ref={uploadDialogRef} aria-labelledby="upload-dialog-title"
         onCancel={(event) => { if (uploadInFlight.current) event.preventDefault(); }}
-        className="m-auto w-[calc(100vw-2rem)] max-w-lg rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/45">
+        className={cn(dialogClass, "max-w-lg")}>
         <form onSubmit={handleUpload} aria-busy={uploading}>
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
             <h2 id="upload-dialog-title" className="font-semibold">Upload a file</h2>
@@ -727,6 +804,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   );
 }
 
+const dialogClass = "m-auto w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-xl backdrop:bg-slate-900/45";
 const secondaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
 const primaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-sm font-medium text-white enabled:hover:bg-blue-700 disabled:opacity-50";
 const inputClass = "block min-h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm";
