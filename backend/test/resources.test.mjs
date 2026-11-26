@@ -480,6 +480,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           .reply(200, "", {
             etag: '"test-etag"',
             "content-length": "23",
+            "content-type": "application/pdf",
           });
 
         const copy = nock(endpoint)
@@ -558,6 +559,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           .reply(200, "", {
             etag: '"concurrent-etag"',
             "content-length": "23",
+            "content-type": "application/pdf",
           });
 
         const copy = nock(endpoint)
@@ -644,6 +646,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         });
         const source = nock(endpoint).head(`/labsync-test/staging/${id}`).reply(200, "", {
           etag: '"retry-etag"', "content-length": "23",
+            "content-type": "application/pdf",
         });
         const copy = nock(endpoint).put(path).query(true)
           .reply(200, `<?xml version="1.0" encoding="UTF-8"?>
@@ -660,7 +663,8 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
 
         await db.query('DROP TRIGGER fail_resource_publication ON "Resource"');
         const published = nock(endpoint).head(path).reply(200, "", {
-          "content-length": "23", "x-amz-meta-labsync-resource-id": id,
+          "content-length": "23",
+            "content-type": "application/pdf", "x-amz-meta-labsync-resource-id": id,
         });
         const second = await complete();
         assert.equal(second.status, 200);
@@ -1005,14 +1009,15 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           'SELECT id FROM "Resource" WHERE id = $1',
           ["resource-pending"],
         );
-        assert.equal(rows.length, 0);
+        assert.equal(rows.length, 1);
+        assert.equal((await db.query('SELECT status FROM "Resource" WHERE id = $1', ["resource-pending"])).rows[0].status, "DELETING");
 
         const again = await fetch(url, {
           method: "DELETE",
           headers,
           signal: AbortSignal.timeout(10_000),
         });
-        assert.equal(again.status, 404);
+        assert.equal(again.status, 204);
       } finally {
         nock.cleanAll();
 
@@ -1061,8 +1066,8 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         await db.query('DROP TRIGGER fail_resource_delete ON "Resource"');
         assert.equal((await remove()).status, 204);
         assert.ok(staged.isDone() && published.isDone());
-        const remaining = await db.query('SELECT id FROM "Resource" WHERE id = $1', [id]);
-        assert.equal(remaining.rows.length, 0);
+        const remaining = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(remaining.rows[0].status, "DELETING");
       } finally {
         nock.cleanAll();
         await db.query('DROP TRIGGER IF EXISTS fail_resource_delete ON "Resource"');
@@ -1117,8 +1122,8 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         assert.equal(deleted.status, 204);
         assert.ok(missing.isDone() && source.isDone() && copy.isDone());
         assert.ok(stagedDelete.isDone() && publishedDelete.isDone());
-        const remaining = await db.query('SELECT id FROM "Resource" WHERE id = $1', [id]);
-        assert.equal(remaining.rows.length, 0);
+        const remaining = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(remaining.rows[0].status, "DELETING");
       } finally {
         nock.cleanAll();
         await db.query('DELETE FROM "Resource" WHERE id = $1', [id]);
