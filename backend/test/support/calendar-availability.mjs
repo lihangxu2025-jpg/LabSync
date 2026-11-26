@@ -478,8 +478,22 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     // 没有窗口 ID 的客户端清空某周时，仍通知该项目的所有窗口。
     await save(groupA, a, [], week);
     assert.equal(await readGroupA(), availabilityChanged);
+    assert.equal(await readOtherTab(), availabilityChanged);
     assert.equal(await nextSubmittingTab, availabilityChanged);
     assert.deepEqual((await read(groupA, b, week)).availability, []);
+
+    // The originating tab receives its save ID so it can recover after a lost HTTP response.
+    // 提交窗口收到保存 ID，以便在 HTTP 响应丢失后补读。
+    const saveId = "c".repeat(32);
+    await request(groupA, "/availability", a, 200, {
+      method: "PUT",
+      headers: { "content-type": "application/json", Origin: origin, "X-Calendar-Client-Id": clientId, "X-Calendar-Save-Id": saveId },
+      body: JSON.stringify({ weekStart: week, intervals: [slot] }),
+    });
+    assert.equal(await readSubmittingTab(), `event: calendar.changed\ndata: {"change":"availability","weekStart":"${week}","saveId":"${saveId}"}`);
+    assert.equal(await readGroupA(), availabilityChanged);
+    assert.equal(await readOtherTab(), availabilityChanged);
+    assert.deepEqual((await read(groupA, b, week)).availability, [{ userId: a.userId, ...slot }]);
   });
 
   await t.test("an SSE subscriber coalesces availability and meeting updates by frame while paused", async () => {
@@ -498,15 +512,16 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     });
     const meeting = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
     const week = (weekStart) => `event: calendar.changed\ndata: {"change":"availability","weekStart":"${weekStart}"}\n\n`;
-    subscribeToCalendar({ headers: {}, query: {} }, response);
+    const clientId = "a".repeat(32);
+    subscribeToCalendar({ headers: {}, query: { clientId } }, response);
     try {
       writable = false;
       publishAvailabilityChange(projectId, "2027-04-05");
-      publishAvailabilityChange(projectId, "2027-04-05");
+      publishAvailabilityChange(projectId, "2027-04-05", { userId: a.userId, clientId, saveId: "b".repeat(32) });
       publishMeetingChange(projectId);
       publishAvailabilityChange(projectId, "2027-04-12");
       publishMeetingChange(projectId);
-      publishAvailabilityChange(projectId, "2027-04-05");
+      publishAvailabilityChange(projectId, "2027-04-05", { userId: a.userId, clientId, saveId: "c".repeat(32) });
       assert.deepEqual(frames, [": connected\n\n", week("2027-04-05")]);
 
       // Still paused after the first flushed frame: the rest wait for the next drain.

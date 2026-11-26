@@ -3,12 +3,13 @@ import { auth } from "../auth.js";
 import { findProjectMembership, type ProjectHandler } from "../project-access.js";
 
 type CalendarClient = { userId: string; clientId: string };
-type Notify = (frame: string, source?: CalendarClient) => void;
+type AvailabilitySource = CalendarClient & { saveId?: string };
+type Notify = (frame: string, source?: CalendarClient & { ownFrame?: string }) => void;
 
 const subscriptions = new Map<string, Set<Notify>>();
 const heartbeatMs = 20_000;
 
-export function parseCalendarClientId(value: unknown) {
+export function parseCalendarEventId(value: unknown) {
   return typeof value === "string" && /^[0-9a-f]{32}$/.test(value) ? value : undefined;
 }
 
@@ -19,10 +20,10 @@ export function parseCalendarClientId(value: unknown) {
  * 会议可能跨周，因此不带周次；空闲时间属于某一周，因此带上 weekStart。
  */
 const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
-const availabilityChanged = (weekStart: string) =>
-  `event: calendar.changed\ndata: ${JSON.stringify({ change: "availability", weekStart })}\n\n`;
+const availabilityChanged = (weekStart: string, saveId?: string) =>
+  `event: calendar.changed\ndata: ${JSON.stringify({ change: "availability", weekStart, saveId })}\n\n`;
 
-function publish(projectId: string, frame: string, source?: CalendarClient) {
+function publish(projectId: string, frame: string, source?: Parameters<Notify>[1]) {
   for (const notify of subscriptions.get(projectId) ?? []) {
     notify(frame, source);
   }
@@ -40,8 +41,13 @@ export function publishMeetingChange(projectId: string) {
  * Broadcast after a member's availability for one week commits. Callers publish only after a successful write.
  * 某位成员某一周的空闲时间提交到数据库后广播。调用方只在写入成功后发布。
  */
-export function publishAvailabilityChange(projectId: string, weekStart: string, source?: CalendarClient) {
-  publish(projectId, availabilityChanged(weekStart), source);
+export function publishAvailabilityChange(projectId: string, weekStart: string, source?: AvailabilitySource) {
+  const origin = source && {
+    userId: source.userId,
+    clientId: source.clientId,
+    ownFrame: source.saveId ? availabilityChanged(weekStart, source.saveId) : undefined,
+  };
+  publish(projectId, availabilityChanged(weekStart), origin);
 }
 
 /**
@@ -51,7 +57,7 @@ export function publishAvailabilityChange(projectId: string, weekStart: string, 
 export const subscribeToCalendar: ProjectHandler = (request, response) => {
   if (response.destroyed) return;
   const { projectId, userId } = response.locals.projectAccess;
-  const clientId = parseCalendarClientId((request.query as { clientId?: unknown }).clientId);
+  const clientId = parseCalendarEventId((request.query as { clientId?: unknown }).clientId);
   const subscribers = subscriptions.get(projectId) ?? new Set<Notify>();
   let heartbeat: ReturnType<typeof setTimeout>;
   let closed = false;
@@ -70,16 +76,20 @@ export const subscribeToCalendar: ProjectHandler = (request, response) => {
     }
   }
 
-  function notify(frame: string, source?: CalendarClient) {
-    // The submitting tab uses the save response. Other tabs for the same user still need the event.
-    // 提交窗口使用保存响应。同一账号的其他窗口仍需要收到事件。
-    if (source?.userId === userId && source.clientId === clientId) return;
+  const notify: Notify = (frame, source) => {
+    const fromThisTab = source?.userId === userId && source.clientId === clientId;
+    // Older clients only accept untagged writes from other tabs. A client with a save ID decides if
+    // it still needs a reread, even when the write's HTTP response was lost.
+    // 旧客户端只接收其他窗口发起的变更；携带保存 ID 的客户端在保存响应丢失时仍能按通知补读。
+    if (fromThisTab && !source.ownFrame) return;
     if (waitingForDrain) {
+      // A queued invalidation stays untagged so repeated saves can coalesce by week.
+      // 积压期间按周合并通知，因而不携带单次保存 ID。
       pending.add(frame);
       return;
     }
-    send(frame);
-  }
+    send(fromThisTab ? source.ownFrame ?? frame : frame);
+  };
 
   function resumeWrites() {
     waitingForDrain = false;

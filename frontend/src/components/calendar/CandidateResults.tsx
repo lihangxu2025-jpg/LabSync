@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import SignInLink from "@/components/auth/SignInLink";
 import { Card, CardContent } from "@/components/ui/card";
 import { affectsCandidates, parseCalendarChange } from "@/lib/calendar-events";
-import { fetchCalendarUpdate, isRetryableCalendarStatus } from "@/lib/calendar-read";
+import { isRetryableCalendarStatus, readCalendarUpdate } from "@/lib/calendar-read";
 import {
   currentCandidateView,
   keepsCandidateSubscription,
@@ -70,12 +70,12 @@ class RequestError extends Error {
  * 携带会话 Cookie 请求同源 API，并将 HTTP 失败转换为 RequestError。
  */
 async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
-  const response = await fetchCalendarUpdate(url, signal);
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as CandidateErrorResponse | null;
-    throw new RequestError(response.status, typeof body?.error === "string" ? body.error : `Request failed (${response.status}).`, body);
+  const result = await readCalendarUpdate<T>(url, signal);
+  if (!result.ok) {
+    const body = result.payload as CandidateErrorResponse | null;
+    throw new RequestError(result.status, typeof body?.error === "string" ? body.error : `Request failed (${result.status}).`, body);
   }
-  return response.json();
+  return result.payload;
 }
 
 export default function CandidateResults({ projectId, defaultWeekStart }: {

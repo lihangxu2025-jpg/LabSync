@@ -19,19 +19,35 @@ function waitForRetry(delay: number, signal: AbortSignal) {
   });
 }
 
-/** Retry a transient calendar read even when no further live event arrives. */
-export async function fetchCalendarUpdate(url: string, signal: AbortSignal, request = fetch): Promise<Response> {
+type CalendarRead<T> =
+  | { ok: true; status: number; payload: T }
+  | { ok: false; status: number; payload: unknown };
+
+async function readCalendarResponse<T>(response: Response): Promise<CalendarRead<T>> {
+  if (response.ok) {
+    const payload: unknown = await response.json();
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new Error("Calendar response did not contain an object.");
+    }
+    return { ok: true, status: response.status, payload: payload as T };
+  }
+  return { ok: false, status: response.status, payload: await response.json().catch(() => null) };
+}
+
+/** Retry transient failures through the end of the response body. */
+export async function readCalendarUpdate<T>(url: string, signal: AbortSignal, request = fetch): Promise<CalendarRead<T>> {
   const options: RequestInit = { cache: "no-store", credentials: "same-origin", signal };
   for (const delay of retryDelays) {
     signal.throwIfAborted();
-    const response = await request(url, options).catch((error) => {
+    try {
+      const response = await request(url, options);
+      if (!isRetryableCalendarStatus(response.status)) return await readCalendarResponse<T>(response);
+      void response.body?.cancel().catch(() => {});
+    } catch (error) {
       if (signal.aborted) throw error;
-      return null;
-    });
-    if (response && !isRetryableCalendarStatus(response.status)) return response;
-    void response?.body?.cancel().catch(() => {});
+    }
     await waitForRetry(delay, signal);
   }
   signal.throwIfAborted();
-  return request(url, options);
+  return readCalendarResponse<T>(await request(url, options));
 }
