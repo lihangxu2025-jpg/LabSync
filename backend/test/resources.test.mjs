@@ -608,6 +608,104 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       }
     });
 
+    await t.test("recovers publication after the database update fails", async () => {
+      const keys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
+      const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+      const endpoint = "http://127.0.0.1:19090";
+      const id = "resource-retry";
+      const path = `/labsync-test/${id}`;
+      const complete = () => fetch(`${origin}/api/projects/${projectA}/resources/${id}/complete`, {
+        method: "POST",
+        headers: { cookie: member.cookie },
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      await insertResource(id, projectA, "experiment-a", "Retry upload", "DATA", "PENDING", null);
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+        await db.query(`
+          CREATE OR REPLACE FUNCTION fail_resource_publication() RETURNS trigger AS $
+          BEGIN
+            IF NEW.status = 'AVAILABLE' AND OLD.status = 'PENDING' THEN
+              RAISE EXCEPTION 'simulated database failure';
+            END IF;
+            RETURN NEW;
+          END;
+          $ LANGUAGE plpgsql
+        `);
+        await db.query(`CREATE TRIGGER fail_resource_publication
+          BEFORE UPDATE ON "Resource" FOR EACH ROW EXECUTE FUNCTION fail_resource_publication()`);
+
+        const firstCheck = nock(endpoint).head(path).reply(404, "", {
+          "x-amz-error-code": "NoSuchKey",
+        });
+        const source = nock(endpoint).head(`/labsync-test/staging/${id}`).reply(200, "", {
+          etag: '"retry-etag"', "content-length": "23",
+        });
+        const copy = nock(endpoint).put(path).query(true)
+          .reply(200, `<?xml version="1.0" encoding="UTF-8"?>
+            <CopyObjectResult><ETag>"retry-etag"</ETag>
+            <LastModified>2026-11-23T00:00:00.000Z</LastModified></CopyObjectResult>`, {
+            "content-type": "application/xml",
+          });
+
+        const first = await complete();
+        assert.equal(first.status, 503);
+        assert.ok(firstCheck.isDone() && source.isDone() && copy.isDone());
+        const pending = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(pending.rows[0].status, "PENDING");
+
+        await db.query('DROP TRIGGER fail_resource_publication ON "Resource"');
+        const published = nock(endpoint).head(path).reply(200, "", {
+          "content-length": "23", "x-amz-meta-labsync-resource-id": id,
+        });
+        const second = await complete();
+        assert.equal(second.status, 200);
+        assert.equal((await second.json()).resource.sizeBytes, "23");
+        assert.ok(published.isDone());
+        const available = await db.query('SELECT status FROM "Resource" WHERE id = $1', [id]);
+        assert.equal(available.rows[0].status, "AVAILABLE");
+      } finally {
+        nock.cleanAll();
+        await db.query('DROP TRIGGER IF EXISTS fail_resource_publication ON "Resource"');
+        await db.query('DROP FUNCTION IF EXISTS fail_resource_publication()');
+        await db.query('DELETE FROM "Resource" WHERE id = $1', [id]);
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
+    await t.test("does not treat S3 access denied as a missing destination", async () => {
+      const keys = ["S3_REGION", "S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];
+      const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+      const endpoint = "http://127.0.0.1:19090";
+      try {
+        Object.assign(process.env, {
+          S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+        });
+        const denied = nock(endpoint).head("/labsync-test/resource-pending")
+          .reply(403, "", { "x-amz-error-code": "AccessDenied" });
+        const response = await fetch(
+          `${origin}/api/projects/${projectA}/resources/resource-pending/complete`,
+          { method: "POST", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10_000) },
+        );
+        assert.equal(response.status, 503);
+        assert.ok(denied.isDone());
+      } finally {
+        nock.cleanAll();
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
     await t.test("validates upload completion", async (completion) => {
       const complete = (resourceId, cookie, projectId = projectA) =>
         fetch(
