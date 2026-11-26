@@ -1,0 +1,130 @@
+.week {
+  --day-column: clamp(3.5rem, 8vw, 6.5rem);
+  --day-height: clamp(2.75rem, 7.5svh, 4.25rem);
+  container-type: inline-size;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: var(--day-column) minmax(0, 1fr);
+}
+
+.axis {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  position: relative;
+  min-width: 0;
+  padding-block: 0.45rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tick {
+  position: absolute;
+  translate: -50%;
+}
+
+.tick:first-child {
+  position: static;
+  translate: 0.25rem;
+}
+
+.tick:last-child {
+  position: static;
+  translate: -0.25rem;
+}
+
+.day {
+  min-height: var(--day-height);
+  border-block-end: 2px solid #c4cfde;
+}
+
+.day:last-child {
+  border-block-end: 0;
+}
+
+.track {
+  display: grid;
+  grid-template-columns: repeat(var(--slots), minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  position: relative;
+  border-inline-start: 1px solid #e2e8f0;
+  background-image:
+    repeating-linear-gradient(to right, transparent 0 calc(100% / 8 - 1px), #e2e8f0 calc(100% / 8 - 1px) calc(100% / 8)),
+    repeating-linear-gradient(to right, transparent 0 calc(100% / 24 - 1px), #eef2f7 calc(100% / 24 - 1px) calc(100% / 24));
+}
+
+.slot {
+  position: relative;
+  min-width: 0;
+}
+
+.slot:focus-visible {
+  z-index: 4;
+  outline-offset: -2px;
+}
+
+.availabilityBlock {
+  grid-row: 1;
+  align-self: stretch;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.ownBlock {
+  position: relative;
+}
+
+.ownBlock::after {
+  /* Keep the personal outline readable where teammate fills overlap it. */
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  border: 1px solid currentColor;
+  border-radius: inherit;
+}
+
+.coverageBlock {
+  align-self: end;
+  block-size: 50%;
+  display: grid;
+  place-items: center;
+  container-type: inline-size;
+}
+
+.highlightBlock {
+  margin-block-start: 0.3rem;
+  border-radius: 0.3rem 0.3rem 0 0;
+}
+
+.coverageCount {
+  display: none;
+}
+
+@container (min-width: 1.25rem) {
+  .coverageCount {
+    display: block;
+  }
+}
+
+.segment {
+  grid-row: 1;
+  align-self: end;
+  block-size: 0.875rem;
+  position: relative;
+  min-width: 0;
+}
+
+@container (max-width: 40rem) {
+  .tick:nth-child(even) {
+    display: none;
+  }
+
+  .track {
+    background-image: repeating-linear-gradient(
+      to right, transparent 0 calc(100% / 4 - 1px), #e2e8f0 calc(100% / 4 - 1px) calc(100% / 4)
+    );
+  }
+}
