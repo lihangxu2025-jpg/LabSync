@@ -217,4 +217,5 @@ model Resource {
 enum ResourceStatus {
   PENDING
   AVAILABLE
+  DELETING
 }
