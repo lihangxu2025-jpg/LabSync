@@ -34,7 +34,7 @@ export default function ResourceManager({ projectId }: { projectId: string }) {
   const visible = useSelectedLayoutSegment() === "resources";
 
   return (
-    <main hidden={!visible} className="mx-auto flex max-w-[1600px] flex-col px-3 py-5 sm:px-7 sm:py-6 [@media(min-height:30rem)]:project-viewport">
+    <main hidden={!visible} className="mx-auto flex max-w-[1600px] flex-col px-3 py-3 sm:px-7 [@media(min-height:30rem)]:project-viewport">
       <ResourceView projectId={projectId} visible={visible} />
     </main>
   );
@@ -458,10 +458,10 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   }
 
   const heading = (
-    <header className="mb-5 flex shrink-0 flex-wrap items-end justify-between gap-x-5 gap-y-3">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Resources</h1>
-        <p className="mt-0.5 text-sm text-slate-600">Experiments and the files your lab shares.</p>
+    <header className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-2">
+      <div className="min-w-0 lg:flex lg:flex-wrap lg:items-baseline lg:gap-x-4">
+        <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Resources</h1>
+        <p className="text-sm text-slate-600">Experiments and the files your lab shares.</p>
       </div>
       {!accessIssue && !error && (
         <div className="flex w-full gap-2 sm:w-auto">

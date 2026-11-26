@@ -1,3 +1,7 @@
+.viewport {
+  --axis-height: 2rem;
+}
+
 .week {
   --day-column: clamp(4rem, 8vw, 6rem);
   --day-height: clamp(2.875rem, 7svh, 3.5rem);
@@ -9,8 +13,19 @@
 }
 
 @media (min-width: 1180px) and (min-height: 32rem) {
+  .viewport {
+    --axis-height: 1.75rem;
+    --preferred-day-height: clamp(2.375rem, 6dvh, 3.5rem);
+    /* The viewport can shrink between the toolbar and the footer. 日历网格可在工具栏与底部操作之间收紧。 */
+    block-size: calc(var(--axis-height) + 1px + 7 * var(--preferred-day-height));
+  }
+
   .week {
-    --day-height: clamp(2.375rem, 6dvh, 3.5rem);
+    --day-height: 2.125rem;
+    display: grid;
+    grid-template-rows: auto repeat(7, minmax(var(--day-height), 1fr));
+    block-size: 100%;
+    min-block-size: calc(var(--axis-height) + 1px + 7 * var(--day-height));
   }
 }
 
@@ -22,7 +37,7 @@
 .axis {
   position: relative;
   min-width: 0;
-  height: 2rem;
+  height: var(--axis-height);
   font-variant-numeric: tabular-nums;
 }
 

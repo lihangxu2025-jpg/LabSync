@@ -172,7 +172,7 @@ export default function CalendarTimeline({
             <button type="button" onClick={(event) => onEditDay(day, event.currentTarget)} disabled={disabled}
               aria-label={`Edit availability for ${dayLabel}`}
               className="min-w-0 px-2.5 text-left leading-tight enabled:hover:bg-blue-50 sm:px-4">
-              <span className={`flex items-center gap-1.5 text-sm font-semibold ${isToday ? "text-blue-600" : "text-slate-900"}`}>
+              <span className={`flex items-center gap-1.5 text-sm font-semibold min-[1180px]:leading-4 ${isToday ? "text-blue-600" : "text-slate-900"}`}>
                 {DAYS[day].slice(0, 3)}
                 {isToday && (
                   <span className="hidden rounded-full bg-blue-600 px-1.5 text-[10px] leading-4 font-medium text-white sm:inline">

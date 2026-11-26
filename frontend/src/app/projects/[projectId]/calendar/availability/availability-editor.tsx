@@ -15,6 +15,7 @@ import { isRetryableCalendarStatus, readCalendarUpdate } from "@/lib/calendar-re
 import { recoverCandidateInvitees, type CandidateErrorResponse } from "@/lib/candidate-view";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 import CalendarTimeline from "./calendar-timeline";
+import styles from "./calendar-timeline.module.css";
 
 const DURATIONS = [30, 60, 90] as const;
 const cellMilliseconds = CELL_MINUTES * 60_000;
@@ -974,17 +975,17 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
   return (
     <>
-      <main className="mx-auto flex max-w-[1600px] flex-col px-3 py-5 sm:px-7 sm:py-6 min-[1180px]:[@media(min-height:32rem)]:project-viewport"
+      <main className="mx-auto flex max-w-[1600px] flex-col px-3 py-3 sm:px-7 min-[1180px]:[@media(min-height:32rem)]:project-viewport"
         onKeyDown={(event) => {
           if (event.key === "Escape" && panel && !cancellationDialog.current?.open) {
             event.preventDefault();
             closePanel();
           }
         }}>
-        <header className="mb-4 flex shrink-0 flex-wrap items-end justify-between gap-x-5 gap-y-3">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Weekly calendar</h1>
-            <p className="mt-0.5 text-sm text-slate-600">
+        <header className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-2">
+          <div className="min-w-0 lg:flex lg:flex-wrap lg:items-baseline lg:gap-x-4">
+            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Weekly calendar</h1>
+            <p className="text-sm text-slate-600">
               Mark when you&apos;re free. Teammates&apos; availability shows as a heatmap underneath.
             </p>
           </div>
@@ -1004,7 +1005,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
         <div className={loadState === "ready" ? "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-4 min-[1180px]:grid-cols-[minmax(0,1fr)_340px] min-[1180px]:grid-rows-[minmax(0,1fr)]" : ""}>
           <section aria-label="Calendar workspace" className="flex min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm min-[1180px]:max-h-full">
-            <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2.5 border-b border-slate-200 px-3 py-3 sm:px-4">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2.5 border-b border-slate-200 px-3 py-3 sm:px-4 min-[1180px]:[@media(max-height:44rem)]:gap-y-1.5 min-[1180px]:[@media(max-height:44rem)]:py-2">
               <div role="group" aria-label="Week navigation" className="flex items-center gap-1">
                 <button type="button" aria-label="Previous week" className={`${secondaryButton} w-9 px-0`} disabled={savingMeeting}
                   onClick={() => changeWeek(shiftWeek(weekStart, -1))}>‹</button>
@@ -1020,7 +1021,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
               </p>
 
               {loadState === "ready" && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-[900px]:ml-auto">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-[900px]:ml-auto min-[1180px]:contents">
                   <div role="group" aria-label="Visible hours" className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-sm">
                     {([[false, "8:00 – 22:00"], [true, "Full day"]] as const).map(([fullDay, label]) => (
                       <button key={label} type="button" aria-pressed={showFullDay === fullDay}
@@ -1028,7 +1029,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                         onClick={() => setShowFullDay(fullDay)}>{label}</button>
                     ))}
                   </div>
-                  <ul aria-label="Legend" className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-slate-600">
+                  <ul aria-label="Legend" className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-slate-600 min-[1180px]:ml-auto">
                     <li className="flex items-center gap-1.5">
                       <span aria-hidden="true" className="h-2.5 w-3.5 rounded-sm border-2 border-blue-600 bg-blue-500/25" /> You
                     </li>
@@ -1068,13 +1069,13 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
             {loadState === "ready" && (
               <>
                 {!showFullDay && hasItemsOutsideWorkingHours && (
-                  <p className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:px-4">
+                  <p className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:px-4 min-[1180px]:[@media(max-height:44rem)]:py-1.5">
                     Some availability or meetings this week fall outside 8:00–22:00.
                     <button type="button" className="font-medium underline" onClick={() => setShowFullDay(true)}>Show full day</button>
                   </p>
                 )}
 
-                <div className="min-h-0 overflow-auto scroll-pt-8 min-[1180px]:overscroll-y-contain">
+                <div className={`${styles.viewport} min-h-0 overflow-auto scroll-pt-8 min-[1180px]:overscroll-y-contain`}>
                   <CalendarTimeline
                     dates={dates} cells={cells} selected={selected} selectionMode={mode}
                     disabled={savingMeeting} selectionDisabled={selectionDisabled}
@@ -1096,7 +1097,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
 
                 {mode === "availability" ? (
                   <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4">
-                    <div className="min-w-0 text-sm">
+                    <div className="min-w-0 text-sm min-[1180px]:flex min-[1180px]:flex-wrap min-[1180px]:items-center min-[1180px]:gap-x-3">
                       {previewCandidate ? (
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                           <p role="status" className="font-medium">
@@ -1117,7 +1118,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                           <span className="font-normal text-slate-500">· {hasUnsavedEdits ? "Unsaved changes" : "No unsaved changes"}</span>
                         </p>
                       )}
-                      <p className={`mt-0.5 min-h-5 ${saveState === "error" ? "text-red-700"
+                      <p className={`mt-0.5 min-h-5 min-[1180px]:mt-0 ${saveState === "error" ? "text-red-700"
                         : showSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
                         role={saveState === "error" ? "alert" : "status"}>
                         {showSavingNotice ? "Saving availability…" : message}
@@ -1141,7 +1142,7 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                   <form id="meeting-composer" aria-label="Propose a meeting"
                     className="shrink-0 rounded-b-xl border-t border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:px-4"
                     onSubmit={(event) => { event.preventDefault(); void saveMeeting(); }}>
-                    <div className="flex flex-wrap items-end gap-2.5">
+                    <div className="flex flex-wrap items-end gap-x-2.5 gap-y-1.5">
                       <label className="grid w-44 max-w-full min-w-0 gap-0.5 text-xs font-medium">
                         {meetingDraft.startsAt.zone ? "Starts (" + meetingDraft.startsAt.zone + ")" : "Starts"}
                         <input ref={meetingStartInput} type="datetime-local" required step={CELL_MINUTES * 60}
@@ -1166,12 +1167,12 @@ export default function AvailabilityEditor({ projectId }: { projectId: string })
                       <button type="button" className={secondaryButton} disabled={cancellingMeeting || !hasMeetingDraft}
                         aria-disabled={savingProposedMeeting || undefined}
                         onClick={() => { if (!savingMeeting) updateMeetingDraft(emptyMeetingDraft); }}>Clear meeting time</button>
+                      <p className={`min-h-5 w-full text-sm min-[1180px]:w-auto min-[1180px]:self-center ${meetingSave.state === "error" ? "text-red-700"
+                        : showMeetingSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
+                        role={meetingSave.state === "error" ? "alert" : "status"}>
+                        {showMeetingSavingNotice ? "Saving proposed meeting…" : meetingSave.message}
+                      </p>
                     </div>
-                    <p className={`mt-1 min-h-5 text-sm ${meetingSave.state === "error" ? "text-red-700"
-                      : showMeetingSavingNotice ? "text-slate-600" : "text-emerald-700"}`}
-                      role={meetingSave.state === "error" ? "alert" : "status"}>
-                      {showMeetingSavingNotice ? "Saving proposed meeting…" : meetingSave.message}
-                    </p>
                     {meetingDraft.selectionError && <p className="mt-1 text-sm text-red-700" role="alert">{meetingDraft.selectionError}</p>}
                     {(invalidStart || invalidEnd) && <p id="meeting-time-error" className="mt-1 text-sm text-red-700" role="alert">
                       Choose a valid Toronto date and time.
