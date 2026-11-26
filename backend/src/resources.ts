@@ -335,9 +335,9 @@ export const deleteResource: ResourceHandler = async (request, response) => {
     const { deleteStoredFile } = await import("./storage.js");
     await deleteStoredFile(`staging/${result.objectKey}`);
     await deleteStoredFile(result.objectKey);
-    await prisma.resource.deleteMany({
-      where: { id: resourceId, projectId, uploadedBy: userId, status: "DELETING" },
-    });
+    // Keep the DELETING tombstone after 204. An S3 copy started before
+    // the confirmation transaction timed out may write the published key
+    // after this request finishes. Scheduled reconciliation will find it.
     response.status(204).end();
   } catch (error) {
     if (
