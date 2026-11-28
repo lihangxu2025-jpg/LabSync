@@ -1,5 +1,6 @@
 import type { RequestHandler } from "express";
 
+import { publishResourcesChange } from "./calendar/events.js";
 import { prisma } from "./db.js";
 
 type ProjectParams = { projectId: string; resourceId?: string };
@@ -219,6 +220,7 @@ export const completeResourceUpload: ResourceHandler = async (request, response)
         sizeBytes: sizeBytes.toString(),
       },
     });
+    publishResourcesChange(projectId);
   } catch (error) {
     if (error instanceof Error && error.message === "Cloud storage is not configured.") {
       response.status(503).json({ error: error.message });

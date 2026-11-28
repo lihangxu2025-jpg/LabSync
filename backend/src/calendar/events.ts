@@ -14,12 +14,13 @@ export function parseCalendarEventId(value: unknown) {
 }
 
 /**
- * Every change uses the calendar.changed event; data.change says what changed so clients can choose what to
+ * Calendar changes use the calendar.changed event; data.change says what changed so clients can choose what to
  * reread. Meeting changes can span weeks, so they carry no week. Availability belongs to one week.
- * 所有变更都使用 calendar.changed 事件，data.change 说明变更类型，客户端据此决定重新读取哪些数据。
+ * 周历变更使用 calendar.changed 事件，data.change 说明变更类型，客户端据此决定重新读取哪些数据。
  * 会议可能跨周，因此不带周次；空闲时间属于某一周，因此带上 weekStart。
  */
 const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
+const resourcesChanged = "event: resources.changed\ndata: {}\n\n";
 const availabilityChanged = (weekStart: string, saveId?: string) =>
   `event: calendar.changed\ndata: ${JSON.stringify({ change: "availability", weekStart, saveId })}\n\n`;
 
@@ -27,6 +28,11 @@ function publish(projectId: string, frame: string, source?: Parameters<Notify>[1
   for (const notify of subscriptions.get(projectId) ?? []) {
     notify(frame, source);
   }
+}
+
+/** Invalidate the resource view after an experiment is created or an upload becomes available. */
+export function publishResourcesChange(projectId: string) {
+  publish(projectId, resourcesChanged);
 }
 
 /**
@@ -63,9 +69,9 @@ export const subscribeToCalendar: ProjectHandler = (request, response) => {
   let closed = false;
   let waitingForDrain = false;
   // Frames held back while writes are paused. Identical frames ask for the same reread, so a Set keeps one each:
-  // at most one meeting change and one availability change per week, in first-seen order.
+  // one resource change, one meeting change, and one availability change per week, in first-seen order.
   // 写入暂停期间积压的帧。相同的帧对应同一次重新读取，因此用 Set 去重：
-  // 最多保留一条会议变更，以及每周一条空闲变更，并按首次出现的顺序补发。
+  // 最多保留一条资源变更、一条会议变更，以及每周一条空闲变更，并按首次出现的顺序补发。
   const pending = new Set<string>();
 
   function send(frame: string) {

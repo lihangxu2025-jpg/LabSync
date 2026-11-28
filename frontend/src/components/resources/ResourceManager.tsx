@@ -29,6 +29,7 @@ type ResourceDeletion = Pick<Resource, "id" | "title"> & {
 };
 
 const operationNoticeDelayMs = 250;
+const eventReconnectDelayMs = 3_000;
 
 export default function ResourceManager({ projectId }: { projectId: string }) {
   const visible = useSelectedLayoutSegment() === "resources";
@@ -49,7 +50,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const [error, setError] = useState("");
   const [refreshFailed, setRefreshFailed] = useState(false);
   const loadedResourcePath = useRef<string | null>(null);
-  const loadedExperimentsVisit = useRef(-1);
   const experimentWriteRevision = useRef(0);
   const initialReadFinished = useRef(false);
   const wasVisible = useRef(visible);
@@ -132,7 +132,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     const base = `/api/projects/${encodeURIComponent(projectId)}`;
     const resourcePath = `${base}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`;
     const refreshing = loadedResourcePath.current === resourcePath;
-    const loadExperiments = !refreshing || loadedExperimentsVisit.current !== visit;
     const experimentReadRevision = experimentWriteRevision.current;
     const options = { signal: controller.signal, cache: "no-store" } as const;
 
@@ -144,11 +143,11 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
       try {
         const [experimentsResponse, resourcesResponse] = await Promise.all([
-          loadExperiments ? fetch(`${base}/experiments`, options) : null,
+          fetch(`${base}/experiments`, options),
           fetch(resourcePath, options),
         ]);
 
-        const statuses = [experimentsResponse?.status, resourcesResponse.status];
+        const statuses = [experimentsResponse.status, resourcesResponse.status];
         if (statuses.includes(401) || statuses.includes(403)) {
           if (!controller.signal.aborted) {
             // Drop data from an earlier session so it is not shown without access.
@@ -161,19 +160,18 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
           }
           return;
         }
-        if ((experimentsResponse && !experimentsResponse.ok) || !resourcesResponse.ok) {
+        if (!experimentsResponse.ok || !resourcesResponse.ok) {
           throw new Error("Failed to load project data.");
         }
 
-        const experimentsData = await experimentsResponse?.json() as { experiments: Experiment[] } | undefined;
+        const experimentsData = await experimentsResponse.json() as { experiments: Experiment[] };
         const resourcesData = await resourcesResponse.json() as { resources: Resource[] };
 
         if (!controller.signal.aborted) {
           loadedResourcePath.current = resourcePath;
           // A list read started before a confirmed create may omit the new experiment.
           // 创建确认前发出的列表请求可能缺少新实验。
-          if (experimentsData && experimentReadRevision === experimentWriteRevision.current) {
-            loadedExperimentsVisit.current = visit;
+          if (experimentReadRevision === experimentWriteRevision.current) {
             setExperiments(experimentsData.experiments);
           }
           setResources(resourcesData.resources);
@@ -200,6 +198,35 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     void loadData();
     return () => controller.abort();
   }, [projectId, selectedExperiment, listRefresh, visit]);
+
+  useEffect(() => {
+    if (!visible || accessIssue) return;
+
+    const eventsPath = `/api/projects/${encodeURIComponent(projectId)}/events`;
+    const refreshLists = () => setListRefresh((current) => current + 1);
+    let stream: EventSource;
+    let reconnectTimer: number | undefined;
+
+    function connect() {
+      stream = new EventSource(eventsPath);
+      stream.addEventListener("open", refreshLists);
+      stream.addEventListener("resources.changed", refreshLists);
+      stream.addEventListener("error", () => {
+        if (stream.readyState !== EventSource.CLOSED) return;
+        // Check access through the list APIs and retry terminal failures, such as an HTTP proxy error.
+        refreshLists();
+        reconnectTimer = window.setTimeout(connect, eventReconnectDelayMs);
+      });
+    }
+
+    connect();
+    window.addEventListener("online", refreshLists);
+    return () => {
+      stream.close();
+      window.clearTimeout(reconnectTimer);
+      window.removeEventListener("online", refreshLists);
+    };
+  }, [projectId, visible, accessIssue]);
 
   function selectExperiment(experimentId: string) {
     if (experimentId === selectedExperiment) return;
@@ -251,6 +278,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       const { experiment } = (await response.json()) as { experiment: Experiment };
       experimentWriteRevision.current += 1;
       setExperiments((current) => [experiment, ...current.filter(({ id }) => id !== experiment.id)]);
+      setListRefresh((current) => current + 1);
       setName("");
       setDescription("");
       experimentDialogRef.current?.close();
@@ -564,7 +592,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
               <p role="status" className={cn("text-right", refreshFailed ? "text-amber-900" : "text-emerald-700")}>
                 {refreshFailed ? (
                   <>
-                    Could not update the file list. {" "}
+                    Could not update the resources. {" "}
                     <button type="button" className="font-medium underline" onClick={() => setListRefresh((current) => current + 1)}>
                       Retry update
                     </button>

@@ -1,5 +1,6 @@
 import type { RequestHandler } from "express";
 
+import { publishResourcesChange } from "./calendar/events.js";
 import { prisma } from "./db.js";
 
 type ProjectParams = { projectId: string };
@@ -85,6 +86,7 @@ export const createExperiment: ExperimentHandler = async (request, response) => 
     });
 
     response.status(201).json({ experiment });
+    publishResourcesChange(projectId);
   } catch (error) {
     console.error("Failed to create experiment", error);
     response.status(503).json({ error: "Failed to create experiment." });

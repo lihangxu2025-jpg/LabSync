@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseEnv, promisify } from "node:util";
 import nock from "nock";
@@ -1344,6 +1345,106 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
 
       assert.equal(missing.status, 200);
       assert.deepEqual(await missing.json(), { resources: [] });
+    });
+
+    await t.test("publishes resource changes only after writes commit and only to their project", async (live) => {
+      const onCleanup = cleanupAfter(live);
+      const request = (projectId, path, cookie, options = {}) =>
+        fetch(`${origin}/api/projects/${projectId}/${path}`, {
+          signal: AbortSignal.timeout(10_000),
+          ...options,
+          headers: { ...(cookie ? { cookie } : {}), ...options.headers },
+        });
+
+      assert.equal((await request(projectB, "events")).status, 401);
+      assert.equal((await request(projectA, "events", outsider.cookie)).status, 403);
+
+      async function connect(projectId) {
+        const controller = new AbortController();
+        onCleanup(() => controller.abort());
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+        const response = await request(projectId, "events", member.cookie, { signal });
+        assert.equal(response.status, 200);
+        assert.match(response.headers.get("content-type"), /^text\/event-stream/);
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+
+        async function readFrame() {
+          while (!buffer.includes("\n\n")) {
+            const { value, done } = await reader.read();
+            assert.equal(done, false, "the event stream should remain open");
+            buffer += value;
+          }
+          const end = buffer.indexOf("\n\n");
+          const frame = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          return frame;
+        }
+
+        assert.equal(await readFrame(), ": connected");
+        return readFrame;
+      }
+
+      const readSameProject = await connect(projectB);
+      const readOtherProject = await connect(projectA);
+      const otherProjectEvent = readOtherProject();
+      const changed = "event: resources.changed\ndata: {}";
+      const silence = Symbol("no event");
+      const post = (path, body) => request(projectB, path, outsider.cookie, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+      const experimentEvent = readSameProject();
+      assert.equal((await post("experiments", { name: " " })).status, 400);
+      assert.equal(await Promise.race([experimentEvent, delay(120, silence)]), silence);
+      const created = await post("experiments", { name: "Shared experiment" });
+      assert.equal(created.status, 201);
+      const { experiment } = await created.json();
+      assert.equal(await experimentEvent, changed);
+      const experiments = await request(projectB, "experiments", member.cookie);
+      assert.ok((await experiments.json()).experiments.some(({ id }) => id === experiment.id));
+
+      const endpoint = "http://127.0.0.1:19090";
+      const storageEnv = {
+        S3_REGION: "us-east-1", S3_ENDPOINT: endpoint, S3_BUCKET: "labsync-test",
+        S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+      };
+      const previous = Object.fromEntries(Object.keys(storageEnv).map((key) => [key, process.env[key]]));
+      onCleanup(() => {
+        nock.cleanAll();
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      });
+      Object.assign(process.env, storageEnv);
+
+      const uploadEvent = readSameProject();
+      const initialized = await post("resources/uploads", {
+        title: "Shared file", type: "DATA", mimeType: "text/plain", experimentId: experiment.id,
+      });
+      assert.equal(initialized.status, 201);
+      const { resource } = await initialized.json();
+      const key = `projects/${projectB}/resources/${resource.id}`;
+      const destination = nock(endpoint)
+        .head(`/labsync-test/${key}`).reply(404, "", { "x-amz-error-code": "NoSuchKey" });
+      const staging = nock(endpoint)
+        .head(`/labsync-test/staging/${key}`).reply(200, "", {
+          etag: '"test-etag"', "content-length": "23", "content-type": "text/plain",
+        });
+      const copy = nock(endpoint)
+        .put(`/labsync-test/${key}`).query(true)
+        .reply(200, '<CopyObjectResult><ETag>"test-etag"</ETag></CopyObjectResult>', { "content-type": "application/xml" });
+      assert.equal(await Promise.race([uploadEvent, delay(120, silence)]), silence);
+      const completed = await post(`resources/${resource.id}/complete`);
+      assert.equal(completed.status, 200);
+      assert.ok(destination.isDone() && staging.isDone() && copy.isDone());
+      assert.equal(await uploadEvent, changed);
+      const listing = await getResources(projectB, member.cookie, `?experimentId=${experiment.id}`);
+      assert.deepEqual((await listing.json()).resources.map(({ id }) => id), [resource.id]);
+      assert.equal(await Promise.race([otherProjectEvent, delay(120, silence)]), silence);
     });
   } finally {
     // Database cleanup is handled by the registered test hooks.
