@@ -21,7 +21,6 @@ const DURATIONS = [30, 60, 90] as const;
 const cellMilliseconds = CELL_MINUTES * 60_000;
 const savingNoticeDelayMs = 250;
 // Half-hour slots shown by default (8:00–22:00) and in the full-day view.
-// 默认显示的半小时格范围（8:00–22:00）以及全天视图的范围。
 const WORKING_SLOTS = { start: 16, end: 44 };
 const FULL_DAY_SLOTS = { start: 0, end: CELLS_PER_DAY };
 const secondaryButton = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-50";
@@ -70,7 +69,6 @@ type SessionResponse = { user?: { id?: string } };
 
 /**
  * A calendar load that failed because the session is missing (401) or lacks membership (403).
- * 因缺少会话（401）或缺少项目成员资格（403）而失败的周历加载。
  */
 class CalendarAccessError extends Error {
   constructor(readonly issue: AccessIssue) {
@@ -107,7 +105,6 @@ function createCalendarEventId() {
 
 function cellsFromIntervals(cells: readonly TorontoGridCell[], intervals: TimeRange[]) {
   // Key saved selections by UTC start so both occurrences survive edits to other slots.
-  // 用实际的 UTC 起点记录空闲，编辑其他时段时能保留回拨期间已保存的两次时段。
   const selected = new Set<number>();
   const saved = intervals.map(({ startsAt, endsAt }) => ({ start: Date.parse(startsAt), end: Date.parse(endsAt) }));
   for (const { ranges } of cells) {
@@ -206,7 +203,6 @@ function DayAvailabilityForm({ cells, disabled, onApply }: {
 
 /**
  * Change ?weekStart= in place. Pass null as in the Next.js docs so useSearchParams picks up the change.
- * 原地修改 ?weekStart=。按 Next.js 文档传入 null，useSearchParams 才会同步这次变化。
  */
 function replaceWeekInUrl(projectId: string, weekStart: string) {
   const url = new URL(window.location.href);
@@ -227,14 +223,12 @@ export default function ProjectCalendar({ projectId }: { projectId: string }) {
 function AvailabilityEditor({ projectId, visible }: { projectId: string; visible: boolean }) {
   const searchParams = useSearchParams();
   // Explicit calendar links choose their week. A return through the Calendar tab restores the last week.
-  // 周历链接指定的周次优先，从 Calendar 标签返回则恢复上次的周次。
   const urlWeekStart = visible ? parseMonday(searchParams.get("weekStart")) : null;
   const [shownWeekStart, setShownWeekStart] = useState(() => urlWeekStart ?? currentTorontoMonday());
   const weekStart = urlWeekStart ?? shownWeekStart;
   const [mode, setMode] = useState<CalendarMode>("availability");
   const [showFullDay, setShowFullDay] = useState(false);
   // The side panel shows Find time whenever no other view is open.
-  // 侧边面板在没有打开其他视图时显示 Find time。
   const [panel, setPanel] = useState<CalendarPanel | null>(null);
   const [previewRange, setPreviewRange] = useState<TimeRange | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -265,7 +259,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
   // Reset per-week UI during render when the URL moves to another week, so no frame shows the
   // previous week's panel or messages with the new week's heading.
-  // URL 切换到另一周时在渲染阶段重置按周的界面状态，避免新周标题旁出现上一周的面板或提示。
   if (shownWeekStart !== weekStart) {
     setShownWeekStart(weekStart);
     setPanel(null);
@@ -290,13 +283,10 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   const cancellationDialog = useRef<HTMLDialogElement>(null);
   // One sequence for every read of the shared week (meetings, roster, saved availability) and for local
   // writes, so a slower read never replaces data from a later read or a confirmed write.
-  // 共享周数据（会议、成员、已保存空闲）的每次读取和本地写入共用一个序号，
-  // 较慢的读取不会覆盖之后读取或写入确认的数据。
   const calendarReads = useRef({ started: 0, applied: 0, latestLoad: 0 });
   const completedCalendarRefresh = useRef(0);
   const calendarClientId = useRef<string | null>(null);
   // The current user's last confirmed saved cells. A selection equal to this has no unsaved edits.
-  // 当前用户最近一次确认已保存的格子。选择与之相同时表示没有未保存的修改。
   const ownSavedCells = useRef<Set<number>>(new Set());
   const candidateQueryLoaded = useRef<string | null>(null);
   const projectPath = `/api/projects/${encodeURIComponent(projectId)}`;
@@ -356,7 +346,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       if (loadState === "error") setLoadState("loading");
     } else {
       // Recheck the session before submitting a retained draft on the next visit.
-      // 下次返回时先复核会话，再允许提交保留的草稿。
       setCheckingSession(true);
       drag.current = null;
       setCancellation((current) => current?.pending ? current : null);
@@ -376,7 +365,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     const section = candidateResultsSection.current;
     if (!visible || !section || !finderOpen || !candidateResultsCurrent) return;
     // Retain the result area's height while different filters are loading.
-    // 请求不同筛选条件时保留候选结果区的高度，避免滚动位置被截断。
     const rememberHeight = () => setCandidateResultsHeight(section.offsetHeight);
     rememberHeight();
     const observer = new ResizeObserver(rememberHeight);
@@ -395,13 +383,11 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   }, [savingDraft]);
 
   // Keep the displayed week in the URL so reloads and sign-in links return to it.
-  // 把当前周次写入 URL，刷新页面或登录返回时仍是同一周。
   useEffect(() => {
     if (visible && urlWeekStart === null) replaceWeekInUrl(projectId, weekStart);
   }, [projectId, urlWeekStart, visible, weekStart]);
 
   // A drag in progress belongs to the week it started in.
-  // 进行中的拖选只属于开始时的那一周。
   useEffect(() => {
     drag.current = null;
   }, [weekStart]);
@@ -416,8 +402,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   /**
    * Apply the shared parts of a week read: meetings, roster with reply status, and everyone's saved availability.
    * Returns false when a later read or a confirmed write has already been applied.
-   * 应用一次周读取中的共享数据：会议、带回复状态的成员名单，以及所有人已保存的空闲。
-   * 若之后的读取或已确认的写入已经应用，则返回 false。
    */
   const applySharedWeek = useCallback((sequence: number, calendar: CalendarResponse) => {
     if (sequence < calendarReads.current.applied) return false;
@@ -427,14 +411,12 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     setMembers(calendar.members);
     setAvailability(calendar.availability);
     // Keep the member filter; drop only people who left the project.
-    // 保留成员筛选，只移除已离开项目的成员。
     setVisibleMemberIds((current) => {
       if (current === null) return rosterIds;
       const remaining = current.filter((id) => rosterIds.includes(id));
       return remaining.length === current.length ? current : remaining;
     });
     // Suggested times are refetched from the server, which ranks saved availability only.
-    // 推荐时段从服务端重新获取，服务端只根据已保存的空闲排序。
     setCalendarRevision((revision) => revision + 1);
     return true;
   }, []);
@@ -511,8 +493,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       setCheckingSession(false);
       // A full load (opening a week or retrying) resets the grid to what is saved.
       // If a newer live read already applied, keep its shared data and its copy of this user's saved cells.
-      // 完整加载（打开某周或重试）会把网格重置为已保存的内容。
-      // 若较新的实时读取已经应用，则保留它的共享数据及其中当前用户已保存的格子。
       if (applySharedWeek(sequence, calendar)) {
         ownSavedCells.current = cellsFromIntervals(cells, calendar.availability.filter((interval) => interval.userId === userId));
       }
@@ -545,7 +525,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     const controller = new AbortController();
     const isCurrentCheck = () => !controller.signal.aborted && wasVisible.current;
     // A verified session can submit drafts while the shared week is unavailable.
-    // 会话复核成功后，即使共享周历暂时无法读取，也可以提交草稿。
     async function verifySession() {
       try {
         const userId = await readCalendarUser(controller.signal);
@@ -573,8 +552,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   /**
    * Reread the current week after a live change, a reconnect, or this user's meeting write.
    * Other members' saved availability, reply status, and meetings update; this user's unsaved grid edits stay.
-   * 在实时变更、重新连接或本人会议写入后重新读取当前周。
-   * 其他成员已保存的空闲、回复状态和会议会更新；当前用户在网格中尚未保存的修改保持不变。
    */
   const refreshCalendar = useCallback(async (signal: AbortSignal) => {
     const sequence = ++calendarReads.current.started;
@@ -595,8 +572,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       ownSavedCells.current = saved;
       // Follow the server only when the grid has no unsaved edits (for example after saving in another tab).
       // A selection that differs from what was saved is a draft; never clear or submit it.
-      // 只有网格没有未保存修改时才跟随服务端（例如在另一个标签页保存后）。
-      // 与已保存内容不同的选择是草稿，不清除也不自动提交。
       setSelected((current) => sameCells(current, previousSaved) ? new Set(saved) : current);
       return true;
     } catch {
@@ -610,10 +585,8 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     const stream = new EventSource(`${projectPath}/events?clientId=${clientId}`);
     const requestRefresh = () => setCalendarRefresh((current) => current + 1);
     // The initial connection and reconnects both close gaps where events could have been missed.
-    // 首次连上和每次重连都补读，取回断开期间的空闲和会议变更。
     stream.addEventListener("open", requestRefresh);
     // Availability saved for another week does not change this view; meetings may span weeks.
-    // 其他周的空闲保存不影响当前视图；会议可能跨周，因此总是补读。
     stream.addEventListener("calendar.changed", (event) => {
       if (availabilitySaveEvents.shouldRefresh(parseCalendarChange(event.data), weekStartRef.current, calendarReads.current.latestLoad)) {
         requestRefresh();
@@ -621,7 +594,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     });
     // A reread that failed while the device was offline is retried when the connection comes back,
     // even if the event stream itself stayed open.
-    // 设备离线期间失败的补读会在恢复联网后重试，即使事件流本身没有断开。
     window.addEventListener("online", requestRefresh);
     return () => {
       stream.close();
@@ -633,7 +605,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     if (!visible || loadState !== "ready" || checkingSession || savingDraft || calendarRefresh === completedCalendarRefresh.current) return;
     const controller = new AbortController();
     // Defer peer updates during a save and retry any read interrupted by that save.
-    // 保存期间暂缓其他窗口的更新，保存结束后补读被打断的请求。
     void refreshCalendar(controller.signal).then((refreshed) => {
       if (refreshed && !controller.signal.aborted) completedCalendarRefresh.current = calendarRefresh;
     });
@@ -646,7 +617,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       return;
     }
     // Reopening Find time keeps the results for matching filters while the API is checked again.
-    // 重新打开 Find time 时，保留与当前筛选匹配的结果，并在后台重新读取。
     if (!visible || !finderOpen || checkingSession) return;
     if (visibleMemberIds.length === 0) {
       candidateQueryLoaded.current = null;
@@ -660,8 +630,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     const controller = new AbortController();
     // A live refresh of the same week, length, and members keeps the current list until the new one arrives.
     // A changed filter shows the loading state, and aborting the previous request keeps its result off screen.
-    // 同一周、时长和成员的实时刷新在新结果到达前保留当前列表。
-    // 筛选变化时显示加载状态；上一次请求会被取消，其结果不会显示。
     const hasResults = candidateQueryLoaded.current === candidateQuery;
     if (!hasResults) {
       candidateQueryLoaded.current = null;
@@ -678,7 +646,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     readCalendarUpdate<CandidatesResponse>(`${calendarPath}/candidates?${candidateQuery}`, controller.signal).then((result) => {
       if (controller.signal.aborted) return null;
       // This read has no origin check, so 403 always means the membership is gone.
-      // 该读取接口不做来源校验，因此 403 只表示成员资格已失效。
       if (result.status === 401) throw new CalendarAccessError("unauthorized");
       if (result.status === 403) throw new CalendarAccessError("forbidden");
       if (result.ok) return result.payload;
@@ -761,7 +728,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   }, [cells, meetingSlots]);
 
   // Whether anything on the grid falls outside 8:00–22:00, so the working-hours view can say so.
-  // 网格中是否有内容落在 8:00–22:00 之外，用于在工作时段视图中提示。
   const hasItemsOutsideWorkingHours = useMemo(() => {
     const draftRange = mode === "meeting" && draftStart < draftEnd ? { start: draftStart, end: draftEnd } : null;
     const previewRange = previewCandidate
@@ -798,7 +764,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
   function selectMeetingCells(anchor: number, index: number) {
     const range = selectTorontoMeetingRange(cells, anchor, index);
     // Keep the last input values and block saving until the user picks a valid range.
-    // 拖选无效时保留最近的时段输入，等用户重新选时后再允许保存。
     updateMeetingDraft(range ? draftFromRange(range) : {
       ...meetingDraft,
       selectionError: "Select a range that avoids the disabled time slots during the clock change.",
@@ -919,7 +884,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
         body: JSON.stringify({ weekStart, intervals }),
       });
       // 401, or a 403 confirmed by the membership check, leaves the calendar; other 403s keep the server's reason.
-      // 401 或经成员资格复核确认的 403 会退出周历；其他 403 显示服务端给出的原因。
       await throwIfProjectAccessLost(projectId, response);
       const payload = (await response.json().catch(() => null)) as { intervals?: TimeRange[]; error?: string } | null;
       if (!response.ok) throw new Error(payload?.error ?? "Could not save availability.");
@@ -959,7 +923,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
         setMessage(error instanceof Error ? error.message : "Could not save availability.");
       }
       // A lost response can hide a committed save, including after reopening the same week.
-      // 响应丢失时保存可能已经提交，切回同一周后也需要补读。
       setCalendarRefresh((revision) => revision + 1);
     } finally {
       availabilitySaveEvents.finish(saveId, applied);
@@ -975,7 +938,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     setSavingNoticeReady(false);
     setMeetingSave({ state: "saving", message: "" });
     // Show only the latest meeting result.
-    // 只显示最近一次会议操作的结果。
     setCancellationMessage("");
     try {
       const response = await fetch(`${calendarPath}/meetings`, {
@@ -1031,7 +993,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     try {
       const response = await fetch(`${calendarPath}/meetings/${encodeURIComponent(meeting.id)}`, { method: "DELETE" });
       // A member who did not propose this meeting also gets 403; the membership check keeps their calendar open.
-      // 不是会议发起人的成员也会收到 403；成员资格复核会让其周历保持可用。
       await throwIfProjectAccessLost(projectId, response);
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -1042,7 +1003,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       setMeetingSlots((current) => current.filter(({ id }) => id !== meeting.id));
       dismissCancellation();
       // Replace an earlier "Proposed meeting saved." so only the latest result is shown.
-      // 替换之前的 "Proposed meeting saved."，只显示最近一次的结果。
       setMeetingSave({ state: "idle", message: "" });
       setCancellationMessage("Proposed meeting cancelled.");
       setCalendarRefresh((revision) => revision + 1);
@@ -1086,7 +1046,6 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
 
   /**
    * Show a suggested time on the grid, switching to the full day when it falls outside 8:00–22:00.
-   * 在网格上预览推荐时段；时段在 8:00–22:00 之外时切换到全天视图。
    */
   function previewTime(candidate: Candidate) {
     const start = Date.parse(candidate.startsAt);
@@ -1175,8 +1134,7 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
             {loadState === "error" && (
               <div className="m-3 rounded-lg bg-red-50 p-4 text-red-800" role="alert">
                 <p>{message}</p>
-                {/* After signing in, the page reloads this calendar for the same project.
-                    登录后回到同一项目的周历。 */}
+                {/* After signing in, the page reloads this calendar for the same project. */}
                 {accessIssue === "unauthorized" && <SignInLink className="mt-3" />}
                 {accessIssue === null && (
                   <button type="button" className="mt-2 text-sm font-medium underline"

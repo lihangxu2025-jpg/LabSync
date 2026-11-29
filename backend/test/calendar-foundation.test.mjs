@@ -23,7 +23,6 @@ const meetingCancellationMigration = "20261122000000_add_meeting_cancellation";
 
 /**
  * Release test resources in reverse order, even when one cleanup fails.
- * 按创建顺序的逆序释放测试资源，单项清理失败时继续清理其余资源。
  */
 function cleanupAfter(t) {
   const tasks = [];
@@ -43,7 +42,6 @@ function cleanupAfter(t) {
 
 /**
  * Run a Prisma command with the database URL for the current test case.
- * 使用当前用例的数据库地址运行 Prisma 命令。
  */
 async function prismaCommand(databaseUrl, ...args) {
   return runFile(process.execPath, [prismaCli, ...args], {
@@ -55,7 +53,6 @@ async function prismaCommand(databaseUrl, ...args) {
 
 /**
  * Create a uniquely named database and register cleanup after it is created.
- * 创建名称唯一的测试数据库，并在创建成功后注册清理操作。
  */
 async function createDatabase(onCleanup, admin, maintenanceUrl, purpose) {
   const name = `labsync_test_${purpose}_${randomBytes(8).toString("hex")}`;
@@ -69,7 +66,6 @@ async function createDatabase(onCleanup, admin, maintenanceUrl, purpose) {
 
 /**
  * Close the HTTP listener and any keep-alive connections opened by fetch.
- * 关闭 HTTP 监听及 fetch 打开的持久连接。
  */
 function closeServer(server) {
   return new Promise((done, reject) => {
@@ -80,11 +76,9 @@ function closeServer(server) {
 
 /**
  * Run the real Express entry point and the project's Next.js rewrites on ephemeral ports.
- * 在临时端口运行实际的 Express 入口和项目的 Next.js 路径转发。
  */
 async function startWebStack(onCleanup, databaseUrl) {
   // Use a separate Next.js directory to isolate its development output.
-  // 使用独立的 Next.js 目录隔离开发产物。
   await mkdir(cacheDir, { recursive: true });
   const resolvedCache = await realpath(cacheDir);
   const nextDir = await mkdtemp(join(resolvedCache, "foundation-next-"));
@@ -100,13 +94,11 @@ async function startWebStack(onCleanup, databaseUrl) {
   }
 
   // Reserve the frontend origin before loading Better Auth from the backend entry point.
-  // 先取得前端监听地址，再从后端入口加载 Better Auth。
   const frontend = fork(new URL("./support/next-server.mjs", import.meta.url), [nextDir], {
     env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1" },
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
   // Wait for Next.js to stop before removing its directory and development cache.
-  // 等待 Next.js 进程退出后，再删除其工作目录和开发缓存。
   onCleanup(async () => {
     if (frontend.exitCode !== null || frontend.signalCode !== null) return;
     const exited = once(frontend, "exit");
@@ -133,7 +125,6 @@ async function startWebStack(onCleanup, databaseUrl) {
 
 /**
  * Register or sign in through Next.js and return the session cookie for subsequent requests.
- * 通过 Next.js 注册或登录，并返回后续请求使用的会话 Cookie。
  */
 async function authenticate(origin, operation, body) {
   const response = await fetch(`${origin}/api/auth/${operation}/email`, {
@@ -152,7 +143,6 @@ async function authenticate(origin, operation, body) {
 
 /**
  * Assert authorization status and the exact public shape of a successful member list.
- * 验证鉴权状态，以及成员列表成功返回时的完整公开字段。
  */
 async function assertMembers(origin, projectId, cookie, status, expectedMembers) {
   const response = await fetch(`${origin}/api/projects/${projectId}/members`, {
@@ -167,13 +157,11 @@ async function assertMembers(origin, projectId, cookie, status, expectedMembers)
 
 test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
   // Match the Compose port from the shell or repository .env, as setup-env does.
-  // 和 setup-env 一样，从命令环境或仓库根目录的 .env 获取 Compose 端口。
   const composeEnvPath = resolve(backendDir, "../.env");
   const composeEnv = existsSync(composeEnvPath) ? parseEnv(await readFile(composeEnvPath, "utf8")) : {};
   const port = (process.env.LABSYNC_DB_PORT ?? composeEnv.LABSYNC_DB_PORT) || "5432";
 
   // Connect to the maintenance database only to provision isolated test databases.
-  // 维护库连接仅用于创建和清理独立测试库。
   const maintenanceUrl = process.env.TEST_DATABASE_URL ?? `postgresql://labsync:labsync@127.0.0.1:${port}/postgres`;
   const admin = new pg.Client({ connectionString: maintenanceUrl, connectionTimeoutMillis: 5_000 });
   try {
@@ -205,7 +193,6 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
 
       await upgrade.test("preserves an existing project and allows migration to be rerun", async () => {
         // Reconstruct the existing scaffold before applying the foundation migration.
-        // 先恢复已有骨架，再应用第一阶段迁移。
         const baseline = await readFile(join(backendDir, "prisma/migrations", initialMigration, "migration.sql"), "utf8");
         await db.query(baseline);
         await prismaCommand(databaseUrl, "migrate", "resolve", "--applied", initialMigration);
@@ -239,7 +226,6 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
       assert.equal(project.slug, "labsync-demo");
 
       // Use real Better Auth users and sessions, with two distinct project rosters.
-      // 使用 Better Auth 的实际用户和会话，建立两个不同的小组名单。
       const password = randomBytes(24).toString("base64url");
       const register = (name) => authenticate(origin, "sign-up", { name, email: `${name.toLowerCase()}@example.test`, password });
       const a = await register("A");
@@ -266,14 +252,12 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
         await assertMembers(origin, groupA, undefined, 401);
 
         // Move C's expiration into the past so the test needs no time-based wait.
-        // 直接将 C 的会话设为已过期，测试无需等待。
         await db.query(`UPDATE "session" SET "expiresAt" = now() - INTERVAL '1 minute' WHERE "userId" = $1`, [c.userId]);
         await assertMembers(origin, groupB, c.cookie, 401);
       });
 
       await upgrade.test("enforces membership, weekly uniqueness, and valid time ranges in PostgreSQL", async () => {
         // The same week is independent across projects, even for the same user.
-        // 同一用户在两个项目的同一周可以分别提交。
         const submit = (id, projectId, userId) => db.query(
           `INSERT INTO "AvailabilitySubmission" (id, "projectId", "userId", "weekStart", "updatedAt")
            VALUES ($1, $2, $3, '2026-11-16', now())`,
@@ -285,7 +269,6 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
         await assert.rejects(submit("not-a-member", groupB, b.userId), { code: "23503" });
 
         // Pair rejected time ranges with valid inserts to check both sides of each constraint.
-        // 同时验证无效时间被拒绝、有效时间可写入。
         const start = "2026-11-16T15:00:00Z";
         const end = "2026-11-16T16:00:00Z";
         const interval = (finish) => db.query(
@@ -303,7 +286,6 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
       });
 
       // Exercise the phase-two HTTP routes with the same isolated stack and real sessions.
-      // 使用同一套隔离环境及真实会话，验证第二阶段的 HTTP 路由。
       await testCalendarAvailability(upgrade, { db, origin, groupA, groupB, a, b, register });
     });
   } finally {

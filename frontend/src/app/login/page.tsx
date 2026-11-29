@@ -7,7 +7,6 @@ export const metadata: Metadata = { title: "Sign in · LabSync" };
 
 /**
  * Sign-in page. ?next= names the in-site page to return to after signing in; invalid values return home.
- * 登录页。?next= 指定登录后返回的站内页面，非法值回到首页。
  */
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const { next } = await searchParams;

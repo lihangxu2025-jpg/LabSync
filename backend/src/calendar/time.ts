@@ -10,13 +10,11 @@ export type TimeInterval = { startsAt: Date; endsAt: Date };
 
 /**
  * Report input errors that the calendar routes can return as JSON.
- * 表示周历路由可以用 JSON 返回的输入错误。
  */
 export class CalendarInputError extends Error {}
 
 /**
  * Parse a date as a UTC calendar label and reject dates that roll into another month.
- * 用 UTC 表示日历日期，并拒绝被自动滚动到其他月份的无效日期。
  */
 function parseDate(value: string): Date {
   const date = new Date(`${value}T00:00:00.000Z`);
@@ -29,7 +27,6 @@ function parseDate(value: string): Date {
 
 /**
  * Read Toronto's UTC offset at an instant, including historical offsets with seconds.
- * 读取某个时间点的多伦多 UTC 偏移，也支持精确到秒的历史偏移。
  */
 function offsetAt(instant: Date): number {
   const offset = torontoOffset.formatToParts(instant).find(({ type }) => type === "timeZoneName")?.value;
@@ -43,19 +40,16 @@ function offsetAt(instant: Date): number {
 
 /**
  * Resolve a Toronto Monday at midnight from a UTC date label.
- * 将 UTC 日期标签转换为多伦多当地周一零点对应的时间点。
  */
 function torontoMidnight(date: Date): Date {
   const label = date.getTime();
   // Recheck the offset at the local boundary, since UTC midnight falls on the previous local day.
-  // UTC 零点仍在当地前一天，按换算后的时间点重新确认偏移。
   const approximate = new Date(label - offsetAt(date));
   return new Date(label - offsetAt(approximate));
 }
 
 /**
  * Validate a Monday label and calculate both week boundaries independently.
- * 校验周一日期，并分别换算本周和下周的起点以处理夏令时。
  */
 export function parseCalendarWeek(value: unknown): CalendarWeek {
   if (typeof value !== "string") {
@@ -71,7 +65,6 @@ export function parseCalendarWeek(value: unknown): CalendarWeek {
 
 /**
  * Parse an ISO timestamp with an explicit offset and millisecond precision.
- * 解析带明确时区偏移且精确到毫秒的 ISO 时间戳。
  */
 function parseInstant(value: unknown): Date {
   const timestamp = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
@@ -85,18 +78,15 @@ function parseInstant(value: unknown): Date {
 
 /**
  * Check that an instant lands on :00 or :30 in the calendar's local time.
- * 检查时间点是否对齐周历当地时间的整点或半点。
  */
 function isHalfHourAligned(instant: Date): boolean {
   const halfHourInMilliseconds = 30 * 60 * 1000;
   // Apply the actual UTC offset before checking the local minute, second, and millisecond.
-  // 加上实际 UTC 偏移后，同时检查当地时间的分钟、秒和毫秒。
   return (instant.getTime() + offsetAt(instant)) % halfHourInMilliseconds === 0;
 }
 
 /**
  * Parse a single half-hour-aligned interval, optionally bounded by a calendar week.
- * 校验一段对齐半小时的区间，可选按指定周次限制其范围。
  */
 export function parseTimeInterval(value: unknown, week?: CalendarWeek): TimeInterval {
   if (!value || typeof value !== "object" || !("startsAt" in value) || !("endsAt" in value)) {
@@ -116,7 +106,6 @@ export function parseTimeInterval(value: unknown, week?: CalendarWeek): TimeInte
 
 /**
  * Validate the weekly payload and combine duplicate, overlapping, or adjacent intervals.
- * 校验一周的提交内容，并合并重复、重叠或相邻的区间。
  */
 export function parseAvailability(body: unknown): { week: CalendarWeek; intervals: TimeInterval[] } {
   if (!body || typeof body !== "object" || Array.isArray(body) || !("weekStart" in body) ||
@@ -127,7 +116,6 @@ export function parseAvailability(body: unknown): { week: CalendarWeek; interval
   const intervals = body.intervals.map((entry: unknown) => parseTimeInterval(entry, week));
 
   // A sorted pass can extend the last merged interval or append a new one.
-  // 排序后逐段检查，延长最后一段合并区间或新增区间。
   intervals.sort((left, right) => left.startsAt.getTime() - right.startsAt.getTime());
   const merged: TimeInterval[] = [];
   for (const interval of intervals) {

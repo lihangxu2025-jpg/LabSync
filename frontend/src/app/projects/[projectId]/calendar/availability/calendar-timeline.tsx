@@ -30,7 +30,7 @@ type TimelineProps = {
   selectionDisabled: boolean;
   meetingsByCell: ReadonlyMap<number, readonly TimelineMeeting[]>;
   otherAvailabilityByCell: ReadonlyMap<number, readonly Teammate[]>;
-  /** First and one-past-last half-hour slot shown for each day. 每天显示的第一个半小时格，以及最后一格的下一格。 */
+  /** First and one-past-last half-hour slot shown for each day. */
   visibleSlots: SlotSpan;
   onBeginSelection: (index: number) => void;
   onContinueSelection: (index: number, buttons: number) => void;
@@ -71,7 +71,6 @@ function getSlotSpans<T extends string | number>(states: readonly (T | null)[]) 
 
 /**
  * Clip whole-day spans to the visible slots and convert them to 1-based grid columns.
- * 将整天的时段裁剪到可见范围内，并换算为从 1 开始的网格列。
  */
 function clipSpans<T extends SlotSpan>(spans: readonly T[], { start: from, end: to }: SlotSpan) {
   return spans.flatMap((span) => {
@@ -85,7 +84,7 @@ function overlaps(ranges: readonly CalendarGridRange[], interval: CalendarGridRa
   return interval !== null && ranges.some(({ start, end }) => interval.start < end && interval.end > start);
 }
 
-/** Today's date in Toronto as YYYY-MM-DD. 多伦多当天日期（YYYY-MM-DD）。 */
+/** Today's date in Toronto as YYYY-MM-DD. */
 function torontoToday() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" })
     .format(new Date());
@@ -104,7 +103,6 @@ export default function CalendarTimeline({
     ? focusedSlot
     : cells.findIndex(({ editable }, index) => editable !== null && isVisible(index));
   // Label every hour in the working-hours view and every three hours in the full-day view.
-  // 工作时段视图每小时一个刻度，全天视图每三小时一个刻度。
   const tickStep = visibleCount > 32 ? 6 : 2;
   const ticks = Array.from({ length: visibleCount / tickStep }, (_, index) => from + index * tickStep);
   const today = torontoToday();

@@ -18,7 +18,6 @@ const networkError: CandidateOutcome<Results> = { kind: "failure", message: "Cou
 /**
  * The results page as a sequence of finished requests: each request belongs to the filter key it was made for,
  * the page shows only the view for its current key, and it listens for events only while subscribed.
- * 把结果页建模为一连串已完成的请求：每个请求属于发出时的筛选键，页面只显示当前键的视图，且只在订阅时接收事件。
  */
 class ResultsPage {
   view: CandidateView<Results> | null = null;

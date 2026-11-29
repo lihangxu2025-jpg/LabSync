@@ -58,7 +58,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const initialReadFinished = useRef(false);
   const wasVisible = useRef(visible);
   // 401 and 403 get their own messages; other failures keep the generic one.
-  // 401 和 403 使用各自的提示，其他失败沿用通用提示。
   const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -78,7 +77,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const deleteInFlight = useRef(false);
   // Uploader names for the file table; the list still works if this read fails.
-  // 文件表格中显示的上传者姓名；该读取失败时列表仍可正常使用。
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
   const [hasLoaded, setHasLoaded] = useState(false);
   const uploadDialogRef = useRef<HTMLDialogElement>(null);
@@ -107,7 +105,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
   useEffect(() => {
     // Keep the current list visible while revalidating after a tab switch.
-    // 返回资源页时在后台重新读取，同时保留当前列表。
     if (visible && !wasVisible.current && initialReadFinished.current) setVisit((current) => current + 1);
     wasVisible.current = visible;
   }, [visible]);
@@ -116,8 +113,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
    * Leave the resource view when the session (401) or project membership (confirmed 403) is gone,
    * dropping experiments and files loaded under the old access.
    * Operation-level 403s, such as deleting another member's file, never reach this function.
-   * 会话（401）或项目成员资格（经复核的 403）失效时退出资源视图，并清除旧权限下加载的实验和文件。
-   * 操作级 403（例如删除其他成员的文件）不会进入此函数。
    */
   function showAccessIssue(issue: AccessIssue) {
     deleteDialogRef.current?.close();
@@ -156,7 +151,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         if (statuses.includes(401) || statuses.includes(403)) {
           if (!controller.signal.aborted) {
             // Drop data from an earlier session so it is not shown without access.
-            // 清除之前会话加载的数据，失去权限后不再显示。
             loadedResourcePath.current = null;
             setExperiments([]);
             setResources([]);
@@ -175,7 +169,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         if (!controller.signal.aborted) {
           loadedResourcePath.current = resourcePath;
           // A list read started before a confirmed create may omit the new experiment.
-          // 创建确认前发出的列表请求可能缺少新实验。
           if (experimentsData && experimentReadRevision === experimentWriteRevision.current) {
             loadedExperimentsVisit.current = visit;
             setExperiments(experimentsData.experiments);
@@ -317,7 +310,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
       // This response comes from cloud storage, not the project API, so a 403 here is a storage
       // rejection (for example an expired upload link), never a membership change.
-      // 该响应来自云存储而非项目接口，因此这里的 403 是存储拒绝（例如上传链接过期），与成员资格无关。
       if (!fileResponse.ok) {
         throw new Error(fileResponse.status === 403
           ? "Cloud storage rejected the upload. The upload link may have expired; try again."
@@ -332,7 +324,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       await throwIfProjectAccessLost(projectId, completeResponse);
       if (!completeResponse.ok) {
         // A member who did not start this upload gets the server's reason.
-        // 不是该上传发起人的成员会看到服务端给出的原因。
         const body = (await completeResponse.json().catch(() => null)) as { error?: string } | null;
         throw new Error(completeResponse.status === 403 && body?.error
           ? body.error
@@ -420,7 +411,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       );
 
       // A member deleting someone else's file also gets 403; the membership check keeps the page.
-      // 成员删除他人文件时也会收到 403；成员资格复核会让页面保持可用。
       await throwIfProjectAccessLost(projectId, response);
       // An experiment someone else already deleted (404) is gone either way.
       if (!response.ok && !(kind === "experiment" && response.status === 404)) {
@@ -863,7 +853,6 @@ const EXPERIMENT_COLORS = [
 
 /**
  * One entry in the experiment list: a sidebar row on wide screens, a chip on narrow ones.
- * 实验列表中的一项：宽屏时为侧栏行，窄屏时为标签。
  */
 function ExperimentLink({ active, label, badge, badgeClass, onSelect }: {
   active: boolean;
@@ -894,7 +883,7 @@ function experimentInitials(name: string) {
   return (words.length > 1 ? words[0][0] + words[1][0] : name.trim().slice(0, 2)).toUpperCase();
 }
 
-/** A stable badge color per experiment. 每个实验固定的标识颜色。 */
+/** A stable badge color per experiment. */
 function experimentColor(id: string) {
   let hash = 0;
   for (const character of id) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
