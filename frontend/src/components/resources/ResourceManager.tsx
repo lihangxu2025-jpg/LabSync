@@ -23,7 +23,11 @@ type Resource = {
   createdAt?: string;
 };
 
-type ResourceDeletion = Pick<Resource, "id" | "title"> & {
+/** A file or an experiment waiting for, or going through, delete confirmation. */
+type Deletion = {
+  kind: "resource" | "experiment";
+  id: string;
+  title: string;
   phase: "ready" | "pending" | "deleting";
   error?: string;
 };
@@ -71,7 +75,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const [uploadError, setUploadError] = useState("");
   const [uploadMessage, setUploadMessage] = useState("");
   const [createError, setCreateError] = useState("");
-  const [deletion, setDeletion] = useState<ResourceDeletion | null>(null);
+  const [deletion, setDeletion] = useState<Deletion | null>(null);
   const deleteInFlight = useRef(false);
   // Uploader names for the file table; the list still works if this read fails.
   // 文件表格中显示的上传者姓名；该读取失败时列表仍可正常使用。
@@ -383,7 +387,11 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   }
 
   function openDelete({ id, title }: Resource) {
-    if (!deleteInFlight.current) setDeletion({ id, title, phase: "ready" });
+    if (!deleteInFlight.current) setDeletion({ kind: "resource", id, title, phase: "ready" });
+  }
+
+  function openDeleteExperiment({ id, name }: Experiment) {
+    if (!deleteInFlight.current) setDeletion({ kind: "experiment", id, title: name, phase: "ready" });
   }
 
   function closeDelete() {
@@ -396,25 +404,31 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     event.preventDefault();
     if (!deletion || deleteInFlight.current) return;
 
-    const { id: resourceId, title } = deletion;
+    const { kind, id: targetId, title } = deletion;
     deleteInFlight.current = true;
-    setDeletion({ id: resourceId, title, phase: "pending" });
+    setDeletion({ kind, id: targetId, title, phase: "pending" });
     const noticeTimer = window.setTimeout(() => {
       setDeletion((current) => current && { ...current, phase: "deleting" });
     }, operationNoticeDelayMs);
 
-    const base = `/api/projects/${encodeURIComponent(projectId)}/resources`;
+    const base = `/api/projects/${encodeURIComponent(projectId)}/${kind === "experiment" ? "experiments" : "resources"}`;
 
     try {
       const response = await fetch(
-        `${base}/${encodeURIComponent(resourceId)}`,
+        `${base}/${encodeURIComponent(targetId)}`,
         { method: "DELETE" },
       );
 
       // A member deleting someone else's file also gets 403; the membership check keeps the page.
       // 成员删除他人文件时也会收到 403；成员资格复核会让页面保持可用。
       await throwIfProjectAccessLost(projectId, response);
-      if (!response.ok) {
+      // An experiment someone else already deleted (404) is gone either way.
+      if (!response.ok && !(kind === "experiment" && response.status === 404)) {
+        if (kind === "experiment") {
+          // 409: the experiment still has files; the server says what to do.
+          const body = (await response.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(response.status === 409 && body?.error ? body.error : "Could not delete the experiment.");
+        }
         if (response.status === 403) {
           throw new Error("Only the uploader can delete this file.");
         }
@@ -426,8 +440,16 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         resourceListTitleRef.current?.focus({ preventScroll: true });
       }
       setDeletion(null);
-      setResources((current) => current.filter((resource) => resource.id !== resourceId));
-      setListRefresh((current) => current + 1);
+      if (kind === "experiment") {
+        // Keep a list read that started before this delete from bringing the experiment back.
+        experimentWriteRevision.current += 1;
+        setExperiments((current) => current.filter((experiment) => experiment.id !== targetId));
+        setUploadExperiment((current) => (current === targetId ? "" : current));
+        if (selectedExperiment === targetId) selectExperiment("");
+      } else {
+        setResources((current) => current.filter((resource) => resource.id !== targetId));
+        setListRefresh((current) => current + 1);
+      }
     } catch (error) {
       if (error instanceof ProjectAccessError) {
         showAccessIssue(error.issue);
@@ -449,6 +471,8 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const totalBytes = resources.reduce((sum, resource) => sum + Number(resource.sizeBytes ?? 0), 0);
 
   function openUpload() {
+    // Preselect the experiment being viewed; "All resources" starts with No experiment.
+    if (!uploadInFlight.current) setUploadExperiment(selectedExperiment);
     setUploadError("");
     uploadDialogRef.current?.showModal();
   }
@@ -546,9 +570,18 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
         <section aria-labelledby="resource-list-title" className="flex max-h-full min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="shrink-0 border-b border-slate-200 px-4 py-4 sm:px-5">
-            <h2 ref={resourceListTitleRef} id="resource-list-title" tabIndex={-1} className="text-lg font-semibold">
-              {selected ? selected.name : "All resources"}
-            </h2>
+            <div className="flex items-start justify-between gap-3">
+              <h2 ref={resourceListTitleRef} id="resource-list-title" tabIndex={-1} className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">
+                {selected ? selected.name : "All resources"}
+              </h2>
+              {selected && (
+                <button type="button" onClick={() => openDeleteExperiment(selected)}
+                  aria-label={`Delete experiment ${selected.name}`}
+                  className="shrink-0 rounded-md px-2.5 py-1 text-sm font-medium text-red-700 hover:bg-red-50">
+                  Delete experiment
+                </button>
+              )}
+            </div>
             <p className="mt-0.5 text-sm text-slate-600">
               {selected ? selected.description || "No description." : "Every file shared in this project."}
             </p>
@@ -672,13 +705,16 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         {deletion && (
           <form onSubmit={handleDelete} aria-busy={deletePending}>
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <h2 id="delete-dialog-title" className="font-semibold">Delete file?</h2>
+              <h2 id="delete-dialog-title" className="font-semibold">
+                {deletion.kind === "experiment" ? "Delete experiment?" : "Delete file?"}
+              </h2>
               <button type="button" aria-label="Close" aria-disabled={deletePending || undefined} onClick={closeDelete}
                 className="grid size-8 place-items-center rounded-md text-slate-500 hover:bg-slate-100">✕</button>
             </div>
             <div className="space-y-3 px-5 py-4">
               <p id="delete-dialog-description" className="text-sm text-slate-600">
                 This permanently removes <strong className="font-medium text-slate-900 [overflow-wrap:anywhere]">{deletion.title}</strong> from the project.
+                {deletion.kind === "experiment" && " Only an experiment with no files can be deleted."}
               </p>
               {deletion.error && <p role="alert" className="text-sm text-red-700">{deletion.error}</p>}
             </div>
@@ -687,7 +723,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
                 onClick={closeDelete}>Cancel</button>
               <button type="submit" aria-disabled={deletePending || undefined}
                 className={cn(primaryButton, "min-w-28 bg-red-600 enabled:hover:bg-red-700")}>
-                {deletion.phase === "deleting" ? "Deleting…" : "Delete file"}
+                {deletion.phase === "deleting" ? "Deleting…" : deletion.kind === "experiment" ? "Delete experiment" : "Delete file"}
               </button>
             </div>
           </form>
