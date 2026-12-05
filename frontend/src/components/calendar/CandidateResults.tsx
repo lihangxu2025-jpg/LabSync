@@ -101,6 +101,7 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
     const finish = (outcome: CandidatePageOutcome<CandidatesResponse>) =>
       setPage((previous) => nextCandidatePage(previous, key, outcome));
     readCandidatePage<CandidatesResponse>({ kind: requestKind, path: requestPath }, controller.signal, readProjectUpdate).then((outcome) => {
+      // Ignore late responses from superseded filters, including their access denials.
       if (controller.signal.aborted) return;
       if (outcome.kind !== "httpError") {
         finish(outcome);
@@ -129,7 +130,7 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
 
   const current = currentCandidateView(view, key);
   const accessDenied = current?.status === "unauthorized" || current?.status === "forbidden";
-  // Subscribe once results have loaded for a member; signed-out and nonmember views do not connect.
+  // Availability events refresh rankings. An empty selection only needs the roster read.
   const canSubscribe = !noneSelected && keepsCandidateSubscription(view);
   const weekStartRef = useRef(weekStart);
   weekStartRef.current = weekStart;

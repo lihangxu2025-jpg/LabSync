@@ -132,7 +132,7 @@ for (const { scenario, status, expected } of [
   test(`changing weeks with no invitees rechecks access when ${scenario}`, async () => {
     const requests: string[] = [];
     let accessStatus = 200;
-    const read = <Payload>(url: string, signal: AbortSignal) => readProjectUpdate<Payload>(url, signal, async (input) => {
+    const read = <Payload,>(url: string, signal: AbortSignal) => readProjectUpdate<Payload>(url, signal, async (input) => {
       requests.push(String(input));
       if (accessStatus !== 200) return Response.json({ error: "Access denied" }, { status: accessStatus });
       return Response.json(input === membersPath ? { members } : rankedResults);
@@ -153,6 +153,7 @@ for (const { scenario, status, expected } of [
     const beforeSwitch = nextCandidatePage(page, cleared.key, roster);
     assert.deepEqual(beforeSwitch, { roster: members, view: null });
 
+    // A different week must trigger another request to the same members URL.
     const nextWeek = candidateResultsRequest(projectId, "2026-12-21", 60, empty);
     assert.notEqual(nextWeek.key, cleared.key);
     accessStatus = status;
@@ -175,7 +176,7 @@ test("opening a results URL with userIds= loads only the member roster", async (
   const selection = candidateSelectionFromQuery(query.get("userIds"));
   const request = candidateResultsRequest(projectId, firstWeek, 60, selection);
   const requests: string[] = [];
-  const read = <Payload>(url: string, signal: AbortSignal) => readProjectUpdate<Payload>(url, signal, async (input) => {
+  const read = <Payload,>(url: string, signal: AbortSignal) => readProjectUpdate<Payload>(url, signal, async (input) => {
     requests.push(String(input));
     return Response.json({ members });
   });
