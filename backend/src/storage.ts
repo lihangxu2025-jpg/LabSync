@@ -102,12 +102,13 @@ export async function getStoredFileSize(
     : BigInt(result.ContentLength);
 }
 
-/**
- * Remove a resource object from S3-compatible storage.
- */
-export async function deleteStoredFile(objectKey: string): Promise<void> {
+/** Remove both the staged upload and the published resource. */
+export async function deleteResourceObjects(objectKey: string): Promise<void> {
   const { client, bucket } = getStorageConfig();
 
+  await client.send(
+    new DeleteObjectCommand({ Bucket: bucket, Key: `staging/${objectKey}` }),
+  );
   await client.send(
     new DeleteObjectCommand({
       Bucket: bucket,

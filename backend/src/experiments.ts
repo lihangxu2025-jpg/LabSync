@@ -92,3 +92,90 @@ export const createExperiment: ExperimentHandler = async (request, response) => 
     response.status(503).json({ error: "Failed to create experiment." });
   }
 };
+
+type ExperimentParams = ProjectParams & { experimentId: string };
+const pendingUploadRetentionMs = 24 * 60 * 60 * 1000;
+
+/**
+ * Delete an empty experiment from the authorized project. Any project member may delete one, like creating it.
+ * Available files and recent uploads block deletion. Abandoned uploads become detached DELETING tombstones.
+ */
+export const deleteExperiment: RequestHandler<
+  ExperimentParams,
+  unknown,
+  unknown,
+  unknown,
+  ProjectLocals
+> = async (request, response) => {
+  const { projectId } = response.locals.projectAccess;
+  const { experimentId } = request.params;
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      // Lock the experiment so an upload that is attaching a file to it either commits first and is
+      // counted below, or waits and then fails its foreign-key check after the experiment is gone.
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "Experiment"
+        WHERE "id" = ${experimentId} AND "projectId" = ${projectId}
+        FOR UPDATE
+      `;
+      if (rows.length === 0) return { status: 404, error: "Experiment not found." } as const;
+
+      // Give uploads time to finish or retry after their presigned URL expires. Lock expired rows
+      // first so confirmation cannot publish them while deletion proceeds. The next statement
+      // reads a fresh snapshot and sees any confirmation that committed while the lock waited.
+      const expiredBefore = new Date(Date.now() - pendingUploadRetentionMs);
+      const expiredUploads = await tx.$queryRaw<{ objectKey: string }[]>`
+        SELECT "objectKey" FROM "Resource"
+        WHERE "experimentId" = ${experimentId} AND "projectId" = ${projectId}
+          AND "status" = 'PENDING' AND "createdAt" < ${expiredBefore}
+        ORDER BY "id" FOR UPDATE
+      `;
+      const blocker = await tx.resource.findFirst({
+        where: {
+          experimentId,
+          projectId,
+          OR: [
+            { status: "AVAILABLE" },
+            { status: "PENDING", createdAt: { gte: expiredBefore } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (blocker) {
+        return {
+          status: 409,
+          error: "This experiment still has files or pending uploads. Delete the files or wait for the uploads to finish or expire.",
+        } as const;
+      }
+
+      // Only expired uploads and existing tombstones remain attached. Detach both before deleting the experiment.
+      await tx.resource.updateMany({
+        where: { experimentId, projectId },
+        data: { status: "DELETING", experimentId: null },
+      });
+      await tx.experiment.delete({ where: { id: experimentId } });
+      return { status: 204, expiredUploads } as const;
+    }, { isolationLevel: "ReadCommitted" });
+
+    if (result.status !== 204) {
+      response.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    publishResourcesChange(projectId);
+    // The committed tombstones keep the object keys available for cleanup retries after the experiment is gone.
+    for (const { objectKey } of result.expiredUploads) {
+      try {
+        const { deleteResourceObjects } = await import("./storage.js");
+        await deleteResourceObjects(objectKey);
+      } catch (error) {
+        console.error("Failed to clean up expired upload", { objectKey, error });
+      }
+    }
+    response.status(204).end();
+  } catch (error) {
+    console.error("Failed to delete experiment", error);
+    response.status(503).json({ error: "Failed to delete experiment." });
+  }
+};

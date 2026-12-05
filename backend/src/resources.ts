@@ -324,7 +324,7 @@ export const deleteResource: ResourceHandler = async (request, response) => {
           data: { status: "DELETING" },
         });
       }
-      return { status: 204, objectKey: resource.objectKey };
+      return { status: 204, objectKey: resource.objectKey, wasAvailable: resource.status === "AVAILABLE" };
     });
 
     if (!result.objectKey) {
@@ -332,11 +332,13 @@ export const deleteResource: ResourceHandler = async (request, response) => {
       return;
     }
 
-    // A failed S3 operation or database delete leaves a DELETING row.
+    // The committed DELETING state already hides the file from readers.
+    if (result.wasAvailable) publishResourcesChange(projectId);
+
+    // A failed S3 operation leaves a DELETING row.
     // Retrying DELETE resumes cleanup without exposing missing files to readers.
-    const { deleteStoredFile } = await import("./storage.js");
-    await deleteStoredFile(`staging/${result.objectKey}`);
-    await deleteStoredFile(result.objectKey);
+    const { deleteResourceObjects } = await import("./storage.js");
+    await deleteResourceObjects(result.objectKey);
     // Keep the DELETING tombstone after 204. An S3 copy started before
     // the confirmation transaction timed out may write the published key
     // after this request finishes. Scheduled reconciliation will find it.

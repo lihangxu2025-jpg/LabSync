@@ -3,6 +3,7 @@
 import { useSelectedLayoutSegment } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import SignInLink from "@/components/auth/SignInLink";
+import { readProjectUpdate } from "@/lib/project-read";
 import { cn } from "@/lib/utils";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 
@@ -23,7 +24,11 @@ type Resource = {
   createdAt?: string;
 };
 
-type ResourceDeletion = Pick<Resource, "id" | "title"> & {
+/** A file or an experiment waiting for, or going through, delete confirmation. */
+type Deletion = {
+  kind: "resource" | "experiment";
+  id: string;
+  title: string;
   phase: "ready" | "pending" | "deleting";
   error?: string;
 };
@@ -54,7 +59,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const initialReadFinished = useRef(false);
   const wasVisible = useRef(visible);
   // 401 and 403 get their own messages; other failures keep the generic one.
-  // 401 和 403 使用各自的提示，其他失败沿用通用提示。
   const [accessIssue, setAccessIssue] = useState<AccessIssue | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -71,10 +75,9 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const [uploadError, setUploadError] = useState("");
   const [uploadMessage, setUploadMessage] = useState("");
   const [createError, setCreateError] = useState("");
-  const [deletion, setDeletion] = useState<ResourceDeletion | null>(null);
+  const [deletion, setDeletion] = useState<Deletion | null>(null);
   const deleteInFlight = useRef(false);
   // Uploader names for the file table; the list still works if this read fails.
-  // 文件表格中显示的上传者姓名；该读取失败时列表仍可正常使用。
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
   const [hasLoaded, setHasLoaded] = useState(false);
   const uploadDialogRef = useRef<HTMLDialogElement>(null);
@@ -103,7 +106,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
   useEffect(() => {
     // Keep the current list visible while revalidating after a tab switch.
-    // 返回资源页时在后台重新读取，同时保留当前列表。
     if (visible && !wasVisible.current && initialReadFinished.current) setVisit((current) => current + 1);
     wasVisible.current = visible;
   }, [visible]);
@@ -112,8 +114,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
    * Leave the resource view when the session (401) or project membership (confirmed 403) is gone,
    * dropping experiments and files loaded under the old access.
    * Operation-level 403s, such as deleting another member's file, never reach this function.
-   * 会话（401）或项目成员资格（经复核的 403）失效时退出资源视图，并清除旧权限下加载的实验和文件。
-   * 操作级 403（例如删除其他成员的文件）不会进入此函数。
    */
   function showAccessIssue(issue: AccessIssue) {
     deleteDialogRef.current?.close();
@@ -133,9 +133,10 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     const resourcePath = `${base}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`;
     const refreshing = loadedResourcePath.current === resourcePath;
     const experimentReadRevision = experimentWriteRevision.current;
-    const options = { signal: controller.signal, cache: "no-store" } as const;
+    const { signal } = controller;
 
     async function loadData() {
+      let needsUnfilteredRead = false;
       if (!refreshing) setLoading(true);
       setError("");
       setRefreshFailed(false);
@@ -143,15 +144,14 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
       try {
         const [experimentsResponse, resourcesResponse] = await Promise.all([
-          fetch(`${base}/experiments`, options),
-          fetch(resourcePath, options),
+          readProjectUpdate<{ experiments: Experiment[] }>(`${base}/experiments`, signal),
+          readProjectUpdate<{ resources: Resource[] }>(resourcePath, signal),
         ]);
 
         const statuses = [experimentsResponse.status, resourcesResponse.status];
         if (statuses.includes(401) || statuses.includes(403)) {
           if (!controller.signal.aborted) {
             // Drop data from an earlier session so it is not shown without access.
-            // 清除之前会话加载的数据，失去权限后不再显示。
             loadedResourcePath.current = null;
             setExperiments([]);
             setResources([]);
@@ -164,17 +164,23 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
           throw new Error("Failed to load project data.");
         }
 
-        const experimentsData = await experimentsResponse.json() as { experiments: Experiment[] };
-        const resourcesData = await resourcesResponse.json() as { resources: Resource[] };
-
         if (!controller.signal.aborted) {
-          loadedResourcePath.current = resourcePath;
-          // A list read started before a confirmed create may omit the new experiment.
-          // 创建确认前发出的列表请求可能缺少新实验。
+          // A read started before a confirmed write may contain an older experiment list.
           if (experimentReadRevision === experimentWriteRevision.current) {
-            setExperiments(experimentsData.experiments);
+            const nextExperiments = experimentsResponse.payload.experiments;
+            setExperiments(nextExperiments);
+            setUploadExperiment((current) => nextExperiments.some(({ id }) => id === current) ? current : "");
+
+            if (selectedExperiment && !nextExperiments.some(({ id }) => id === selectedExperiment)) {
+              // These rows were fetched for the deleted experiment. Changing the selection starts an unfiltered read.
+              needsUnfilteredRead = true;
+              setResources([]);
+              setSelectedExperiment("");
+              return;
+            }
           }
-          setResources(resourcesData.resources);
+          loadedResourcePath.current = resourcePath;
+          setResources(resourcesResponse.payload.resources);
           setHasLoaded(true);
         }
       } catch {
@@ -190,7 +196,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       } finally {
         if (!controller.signal.aborted) {
           initialReadFinished.current = true;
-          setLoading(false);
+          setLoading(needsUnfilteredRead);
         }
       }
     }
@@ -324,6 +330,11 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       });
 
       await throwIfProjectAccessLost(projectId, initResponse);
+      if (initResponse.status === 404 && uploadExperiment) {
+        // Refresh the choices and keep the selected file so the user can retry with a valid destination.
+        setVisit((current) => current + 1);
+        throw new Error("That experiment is no longer available. Choose an experiment or upload without one.");
+      }
       if (!initResponse.ok) {
         throw new Error("Could not initialize the upload.");
       }
@@ -341,7 +352,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
       // This response comes from cloud storage, not the project API, so a 403 here is a storage
       // rejection (for example an expired upload link), never a membership change.
-      // 该响应来自云存储而非项目接口，因此这里的 403 是存储拒绝（例如上传链接过期），与成员资格无关。
       if (!fileResponse.ok) {
         throw new Error(fileResponse.status === 403
           ? "Cloud storage rejected the upload. The upload link may have expired; try again."
@@ -356,7 +366,6 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       await throwIfProjectAccessLost(projectId, completeResponse);
       if (!completeResponse.ok) {
         // A member who did not start this upload gets the server's reason.
-        // 不是该上传发起人的成员会看到服务端给出的原因。
         const body = (await completeResponse.json().catch(() => null)) as { error?: string } | null;
         throw new Error(completeResponse.status === 403 && body?.error
           ? body.error
@@ -411,7 +420,11 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   }
 
   function openDelete({ id, title }: Resource) {
-    if (!deleteInFlight.current) setDeletion({ id, title, phase: "ready" });
+    if (!deleteInFlight.current) setDeletion({ kind: "resource", id, title, phase: "ready" });
+  }
+
+  function openDeleteExperiment({ id, name }: Experiment) {
+    if (!deleteInFlight.current) setDeletion({ kind: "experiment", id, title: name, phase: "ready" });
   }
 
   function closeDelete() {
@@ -424,25 +437,30 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     event.preventDefault();
     if (!deletion || deleteInFlight.current) return;
 
-    const { id: resourceId, title } = deletion;
+    const { kind, id: targetId, title } = deletion;
     deleteInFlight.current = true;
-    setDeletion({ id: resourceId, title, phase: "pending" });
+    setDeletion({ kind, id: targetId, title, phase: "pending" });
     const noticeTimer = window.setTimeout(() => {
       setDeletion((current) => current && { ...current, phase: "deleting" });
     }, operationNoticeDelayMs);
 
-    const base = `/api/projects/${encodeURIComponent(projectId)}/resources`;
+    const base = `/api/projects/${encodeURIComponent(projectId)}/${kind === "experiment" ? "experiments" : "resources"}`;
 
     try {
       const response = await fetch(
-        `${base}/${encodeURIComponent(resourceId)}`,
+        `${base}/${encodeURIComponent(targetId)}`,
         { method: "DELETE" },
       );
 
       // A member deleting someone else's file also gets 403; the membership check keeps the page.
-      // 成员删除他人文件时也会收到 403；成员资格复核会让页面保持可用。
       await throwIfProjectAccessLost(projectId, response);
-      if (!response.ok) {
+      // An experiment someone else already deleted (404) is gone either way.
+      if (!response.ok && !(kind === "experiment" && response.status === 404)) {
+        if (kind === "experiment") {
+          // 409: the experiment still has files; the server says what to do.
+          const body = (await response.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(response.status === 409 && body?.error ? body.error : "Could not delete the experiment.");
+        }
         if (response.status === 403) {
           throw new Error("Only the uploader can delete this file.");
         }
@@ -454,7 +472,15 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         resourceListTitleRef.current?.focus({ preventScroll: true });
       }
       setDeletion(null);
-      setResources((current) => current.filter((resource) => resource.id !== resourceId));
+      if (kind === "experiment") {
+        // Keep a list read that started before this delete from bringing the experiment back.
+        experimentWriteRevision.current += 1;
+        setExperiments((current) => current.filter((experiment) => experiment.id !== targetId));
+        setUploadExperiment((current) => (current === targetId ? "" : current));
+        setSelectedExperiment((current) => (current === targetId ? "" : current));
+      } else {
+        setResources((current) => current.filter((resource) => resource.id !== targetId));
+      }
       setListRefresh((current) => current + 1);
     } catch (error) {
       if (error instanceof ProjectAccessError) {
@@ -477,6 +503,8 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const totalBytes = resources.reduce((sum, resource) => sum + Number(resource.sizeBytes ?? 0), 0);
 
   function openUpload() {
+    // Preselect the experiment being viewed; "All resources" starts with No experiment.
+    if (!uploadInFlight.current) setUploadExperiment(selected?.id ?? "");
     setUploadError("");
     uploadDialogRef.current?.showModal();
   }
@@ -574,9 +602,18 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
         <section aria-labelledby="resource-list-title" className="flex max-h-full min-h-0 min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="shrink-0 border-b border-slate-200 px-4 py-4 sm:px-5">
-            <h2 ref={resourceListTitleRef} id="resource-list-title" tabIndex={-1} className="text-lg font-semibold">
-              {selected ? selected.name : "All resources"}
-            </h2>
+            <div className="flex items-start justify-between gap-3">
+              <h2 ref={resourceListTitleRef} id="resource-list-title" tabIndex={-1} className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">
+                {selected ? selected.name : "All resources"}
+              </h2>
+              {selected && (
+                <button type="button" onClick={() => openDeleteExperiment(selected)}
+                  aria-label={`Delete experiment ${selected.name}`}
+                  className="shrink-0 rounded-md px-2.5 py-1 text-sm font-medium text-red-700 hover:bg-red-50">
+                  Delete experiment
+                </button>
+              )}
+            </div>
             <p className="mt-0.5 text-sm text-slate-600">
               {selected ? selected.description || "No description." : "Every file shared in this project."}
             </p>
@@ -700,13 +737,16 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         {deletion && (
           <form onSubmit={handleDelete} aria-busy={deletePending}>
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <h2 id="delete-dialog-title" className="font-semibold">Delete file?</h2>
+              <h2 id="delete-dialog-title" className="font-semibold">
+                {deletion.kind === "experiment" ? "Delete experiment?" : "Delete file?"}
+              </h2>
               <button type="button" aria-label="Close" aria-disabled={deletePending || undefined} onClick={closeDelete}
                 className="grid size-8 place-items-center rounded-md text-slate-500 hover:bg-slate-100">✕</button>
             </div>
             <div className="space-y-3 px-5 py-4">
               <p id="delete-dialog-description" className="text-sm text-slate-600">
                 This permanently removes <strong className="font-medium text-slate-900 [overflow-wrap:anywhere]">{deletion.title}</strong> from the project.
+                {deletion.kind === "experiment" && " Only an experiment with no files can be deleted."}
               </p>
               {deletion.error && <p role="alert" className="text-sm text-red-700">{deletion.error}</p>}
             </div>
@@ -715,7 +755,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
                 onClick={closeDelete}>Cancel</button>
               <button type="submit" aria-disabled={deletePending || undefined}
                 className={cn(primaryButton, "min-w-28 bg-red-600 enabled:hover:bg-red-700")}>
-                {deletion.phase === "deleting" ? "Deleting…" : "Delete file"}
+                {deletion.phase === "deleting" ? "Deleting…" : deletion.kind === "experiment" ? "Delete experiment" : "Delete file"}
               </button>
             </div>
           </form>
@@ -855,7 +895,6 @@ const EXPERIMENT_COLORS = [
 
 /**
  * One entry in the experiment list: a sidebar row on wide screens, a chip on narrow ones.
- * 实验列表中的一项：宽屏时为侧栏行，窄屏时为标签。
  */
 function ExperimentLink({ active, label, badge, badgeClass, onSelect }: {
   active: boolean;
@@ -886,7 +925,7 @@ function experimentInitials(name: string) {
   return (words.length > 1 ? words[0][0] + words[1][0] : name.trim().slice(0, 2)).toUpperCase();
 }
 
-/** A stable badge color per experiment. 每个实验固定的标识颜色。 */
+/** A stable badge color per experiment. */
 function experimentColor(id: string) {
   let hash = 0;
   for (const character of id) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;

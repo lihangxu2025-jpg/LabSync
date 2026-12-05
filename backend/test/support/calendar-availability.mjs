@@ -10,17 +10,14 @@ const afternoon = { startsAt: "2026-11-24T19:00:00.000Z", endsAt: "2026-11-24T20
 const evening = { startsAt: "2026-11-24T23:00:00.000Z", endsAt: "2026-11-25T00:00:00.000Z" };
 
 // The result page's card grouping, imported from the frontend so the Issue #8 case checks the code users see.
-// 从前端导入结果页的卡片分组逻辑，使 Issue #8 用例验证用户实际看到的代码。
 const { groupCandidateMembers } = await tsImport("../../../frontend/src/lib/candidate-attendance.ts", import.meta.url);
 
 /**
  * Exercise calendar APIs through the real same-origin Next.js rewrite.
- * 通过实际的 Next.js 同源转发验证周历接口。
  */
 export async function testCalendarAvailability(t, { db, origin, groupA, groupB, a, b, register }) {
   /**
    * Send a cookie-authenticated request and assert its JSON status contract.
-   * 使用 Cookie 发出请求并校验 JSON 响应和状态码。
    */
   async function request(projectId, suffix, user, status, options = {}) {
     const headers = new Headers(options.headers);
@@ -42,7 +39,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
   }
 
   // Use one request builder to keep each case focused on the input under test.
-  // 公用请求构造逻辑，让每个用例聚焦于要验证的输入。
   const read = (projectId, user, week = weekStart, status = 200) =>
     request(projectId, `?weekStart=${encodeURIComponent(week)}`, user, status);
   const write = (projectId, user, payload, status = 200, requestOrigin = origin) =>
@@ -80,7 +76,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     });
 
     // Send an unsorted mix of offset, duplicate, adjacent, and overlapping intervals.
-    // 提交未排序的带偏移、重复、相邻和重叠区间。
     const extendedMorning = { ...morning, endsAt: "2026-11-24T17:00:00.000Z" };
     const saved = await save(groupA, a, [
       afternoon,
@@ -155,7 +150,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
 
   await t.test("validates both endpoints on Toronto's half-hour grid before replacing availability", async () => {
     // The submitted offset can differ from Toronto's. Check where the actual instants land in Toronto.
-    // 请求中的偏移可以与多伦多不同，应以实际时间点在多伦多的位置判断是否对齐。
     const aligned = { startsAt: "2026-11-24T15:30:00.000Z", endsAt: morning.endsAt };
     const saved = await save(groupA, a, [{
       startsAt: "2026-11-24T10:45:00-04:45", endsAt: "2026-11-24T11:15:00-04:45",
@@ -180,7 +174,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     await read(groupA, undefined, weekStart, 401);
     await write(groupA, undefined, payload, 401);
     // Give this test its own member and session so it can verify access before and after expiration.
-    // 为本用例创建独立成员和会话，验证过期前后的访问结果。
     const expiredMember = await register("Expired");
     await db.query('INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)', [groupB, expiredMember.userId]);
     await read(groupB, expiredMember);
@@ -193,7 +186,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     await write(groupA, a, payload, 403, null);
 
     // IDs from the body cannot change the member or project resolved by the server.
-    // 请求体中的 ID 无法覆盖服务端确认的成员和项目。
     await write(groupA, a, { ...payload, projectId: groupB, userId: b.userId });
     await save(groupB, a, [morning]);
     assert.deepEqual((await read(groupA, b)).availability, [{ userId: a.userId, ...afternoon }, { userId: b.userId, ...evening }]);
@@ -246,7 +238,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
 
   await t.test("handles both Toronto clock changes when reading and saving availability", async () => {
     // A spring week is 167 hours and a fall week is 169 hours in UTC.
-    // 夏令时开始的一周对应 167 个 UTC 小时，结束的一周对应 169 小时。
     const spring = "2026-03-02";
     const fall = "2026-10-26";
     const springStart = "2026-03-02T05:00:00.000Z";
@@ -445,7 +436,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     const nextSubmittingTab = readSubmittingTab();
 
     // Rejected saves publish nothing: bad input, a nonmember, an untrusted origin, and a rolled-back transaction.
-    // 被拒绝的保存不发通知：输入无效、非成员、来源不受信任，以及事务回滚。
     await write(groupA, a, { weekStart: "2027-04-06", intervals: [slot] }, 400);
     await write(groupB, b, { weekStart: week, intervals: [slot] }, 403);
     await write(groupA, a, { weekStart: week, intervals: [slot] }, 403, "http://evil.example");
@@ -461,7 +451,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.equal(await Promise.race([nextGroupA, delay(150, silence)]), silence);
 
     // A committed save notifies the same project's peers, including the same user's other tab.
-    // 成功保存后通知同一项目的其他窗口，包括提交者的另一个窗口。
     await request(groupA, "/availability", a, 200, {
       method: "PUT",
       headers: { "content-type": "application/json", Origin: origin, "X-Calendar-Client-Id": clientId },
@@ -475,7 +464,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     }));
 
     // A client without an ID still notifies every tab when it clears the week.
-    // 没有窗口 ID 的客户端清空某周时，仍通知该项目的所有窗口。
     await save(groupA, a, [], week);
     assert.equal(await readGroupA(), availabilityChanged);
     assert.equal(await readOtherTab(), availabilityChanged);
@@ -483,7 +471,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.deepEqual((await read(groupA, b, week)).availability, []);
 
     // The originating tab receives its save ID so it can recover after a lost HTTP response.
-    // 提交窗口收到保存 ID，以便在 HTTP 响应丢失后补读。
     const saveId = "c".repeat(32);
     await request(groupA, "/availability", a, 200, {
       method: "PUT",
@@ -525,13 +512,11 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       assert.deepEqual(frames, [": connected\n\n", week("2027-04-05")]);
 
       // Still paused after the first flushed frame: the rest wait for the next drain.
-      // 补发第一帧后仍需等待：其余帧留到下一次 drain。
       response.emit("drain");
       assert.deepEqual(frames.slice(2), [week("2027-04-05")]);
       writable = true;
       response.emit("drain");
       // One frame per distinct change, in first-seen order, and nothing lost.
-      // 每种变更各一帧，按首次出现的顺序补发，不丢失。
       assert.deepEqual(frames.slice(2), [week("2027-04-05"), meeting, week("2027-04-12")]);
       response.emit("drain");
       assert.equal(frames.length, 5);
@@ -552,7 +537,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
       assert.deepEqual(saved.map(({ intervals }) => intervals), [left, right]);
       const found = (await read(groupA, a, week)).availability;
       // Either transaction may commit last. The result must match one complete payload.
-      // 任一事务都可能最后提交，读取结果必须完整匹配其中一份请求。
       const expected = (found[0].startsAt === left[0].startsAt ? left : right).map((interval) => ({ userId: a.userId, ...interval }));
       assert.deepEqual(found, expected);
     }
@@ -563,11 +547,9 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
   await t.test("rolls back both the interval replacement and the submission timestamp on insert failure", async (test) => {
     const before = await save(groupA, a, [morning]);
     // Reject a known-valid interval after old rows are deleted to force a transaction rollback.
-    // 让本身合法的区间在删除旧区间后写入失败，以触发事务回滚。
     await db.query(`ALTER TABLE "AvailabilityInterval" ADD CONSTRAINT "test_availability_rollback"
       CHECK ("startsAt" <> '2026-11-24T19:00:00Z'::timestamptz) NOT VALID`);
     // Capture the expected database error and check that the response keeps its details private.
-    // 捕获预期的数据库错误，并确保响应只包含通用错误信息。
     const log = test.mock.method(console, "error", () => {});
     try {
       const failure = await write(groupA, a, { weekStart, intervals: [afternoon] }, 500);
@@ -586,7 +568,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
 
   await t.test("derives overlap from the requested project and week on each calendar read", async () => {
     // Use a separate week so this test starts with no submissions in either of the two projects.
-    // 使用独立周次，使本用例开始时两个项目都没有该周的提交。
     const week = "2026-12-07";
     const third = await register("Overlap");
     await db.query('INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)', [groupA, third.userId]);
@@ -606,7 +587,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.deepEqual((await read(groupA, a, "2026-12-14")).overlapSegments, []);
 
     // A replacement changes the next GET, and clearing all inputs leaves no segments.
-    // 替换区间后下次 GET 返回新结果，清空所有区间后返回空数组。
     await save(groupA, a, [interval("16:30", "17:00")], week);
     assert.deepEqual((await read(groupA, b, week)).overlapSegments, [
       segment("15:30", "16:00", b.userId), segment("16:00", "16:30", b.userId, third.userId),
@@ -620,7 +600,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
 
   await t.test("ranks full-duration meeting candidates for the requested invitees and project", async () => {
     // Use a separate week. Group A now has A, B, and the member added by the overlap case; group B has A and C.
-    // 使用独立周次。小组 A 此时有 A、B 及重叠用例加入的成员，小组 B 有 A 和 C。
     const week = "2026-12-21";
     const time = (clock) => `2026-12-22T${clock}:00.000Z`;
     const interval = (start, end) => ({ startsAt: time(start), endsAt: time(end) });
@@ -631,12 +610,10 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     await save(groupB, a, [interval("18:00", "19:00")], week);
 
     // Only 15:30 gives A and B a full hour together. A alone can start at 15:00 or 16:00.
-    // 只有 15:30 开始时 A、B 能一起参加整整一小时。A 单独可在 15:00 或 16:00 开始。
     const pair = await candidates(groupA, b, `durationMinutes=60&userIds=${b.userId},${a.userId}`);
     assert.equal(pair.hasFullAttendance, true);
     assert.deepEqual(pair.inviteeIds, [a.userId, b.userId].sort());
     // The existing fields keep their names, and the only addition is the whole roster's reply status.
-    // 原有字段保持不变，唯一新增的是全组的回复状态。
     assert.deepEqual(Object.keys(pair).sort(), ["candidates", "durationMinutes", "hasFullAttendance", "inviteeIds",
       "members", "projectId", "timeZone", "weekStart"]);
     assert.deepEqual(pair.members, (await read(groupA, b, week)).members, "subset invitees still get the whole roster");
@@ -648,7 +625,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     ]);
 
     // By default the whole roster is invited. The member without a submission makes full attendance impossible.
-    // 默认邀请全体成员。未提交的成员使全员到场无法实现。
     const roster = await candidates(groupA, a, "durationMinutes=60&limit=1");
     const members = (await read(groupA, a, week)).members;
     assert.ok(members.some(({ hasSubmitted }) => !hasSubmitted));
@@ -658,7 +634,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.deepEqual(roster.candidates[0].availableUserIds, [a.userId, b.userId].sort());
 
     // Group B only sees its own availability for the same member and week.
-    // 小组 B 对同一成员、同一周只读取本组的空闲记录。
     const other = await candidates(groupB, a, "durationMinutes=60");
     assert.deepEqual(other.candidates.map(({ startsAt, endsAt }) => ({ startsAt, endsAt })), [interval("18:00", "19:00")]);
 
@@ -692,7 +667,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
   await t.test("explains stale candidates with the reply status of their own snapshot (Issue #8)", async () => {
     // Group A has A, B, "Overlap" (added earlier), and a new member who will submit an empty week.
     // Nobody has submitted for this week yet.
-    // 小组 A 有 A、B、之前加入的 "Overlap"，以及本用例新加入、将提交空列表的成员。本周尚无人提交。
     const week = "2027-01-04";
     const time = (clock) => `2027-01-05T${clock}:00.000Z`;
     const interval = (start, end) => ({ startsAt: time(start), endsAt: time(end) });
@@ -701,7 +675,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     await db.query('INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1, $2)', [groupA, third.userId]);
     await save(groupA, a, [interval("15:00", "17:00")], week);
     // An explicit empty submission counts as a reply.
-    // 明确提交空列表也算已回复。
     await save(groupA, third, [], week);
 
     const label = (response, userId, members = response.members) => {
@@ -715,19 +688,15 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
     assert.equal(label(stale, third.userId), "Unavailable for this time");
 
     // B now submits availability that covers the whole 15:00 meeting, and a later calendar read sees it.
-    // B 随后提交了覆盖 15:00 整场会议的空闲，之后的周历读取已能看到这次提交。
     await save(groupA, b, [interval("15:00", "16:00")], week);
     const calendar = await read(groupA, a, week);
     assert.equal(calendar.members.find(({ userId }) => userId === b.userId).hasSubmitted, true);
     // Mixing that newer status into the older candidate is the Issue #8 bug: B would be called unavailable.
-    // 把较新的状态套到较旧的候选上正是 Issue #8 的错误：B 会被显示为不可参加。
     assert.equal(label(stale, b.userId, calendar.members), "Unavailable for this time");
     // The page reads status only from the candidate response, so the old card still says B has not replied.
-    // 页面只从候选响应读取状态，因此旧卡片仍显示 B 尚未回复。
     assert.equal(label(stale, b.userId), "Not yet replied");
 
     // Refreshing the candidates shows B attending the full meeting.
-    // 刷新候选后，B 显示为可全程参加。
     const fresh = await candidates();
     assert.equal(label(fresh, b.userId), "Can attend the full meeting");
     assert.equal(label(fresh, third.userId), "Unavailable for this time");
@@ -736,7 +705,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
 
   await t.test("reads MeetingSlot only for the calendar, in the same transaction as availability", async (test) => {
     // Record SQL text sent through pg while each request runs. The mock is restored when this test ends.
-    // 记录每个请求期间经 pg 发出的 SQL 文本。本用例结束后自动恢复。
     const original = pg.Client.prototype.query;
     let recorded = [];
     test.mock.method(pg.Client.prototype, "query", function (config, ...rest) {
@@ -761,8 +729,6 @@ export async function testCalendarAvailability(t, { db, origin, groupA, groupB, 
 
     // Each endpoint reads inside one REPEATABLE READ transaction. For the calendar, the roster, availability,
     // and meeting reads run on one connection between that transaction's BEGIN and COMMIT.
-    // 每个接口都在一个 REPEATABLE READ 事务中读取。周历的成员、空闲和会议查询在同一连接上，
-    // 位于该事务的 BEGIN 与 COMMIT 之间。
     for (const [queries, tables] of [[calendarQueries, ["ProjectMember", "AvailabilityInterval", "MeetingSlot"]],
                                      [candidateQueries, ["ProjectMember", "AvailabilityInterval"]]]) {
       const reads = tables.map((table) => queries.indexOf(touches(queries, table).at(-1)));

@@ -1,6 +1,6 @@
 const retryDelays = [250, 750, 1500];
 
-export function isRetryableCalendarStatus(status: number) {
+export function isRetryableProjectStatus(status: number) {
   return status === 429 || status >= 500;
 }
 
@@ -19,15 +19,15 @@ function waitForRetry(delay: number, signal: AbortSignal) {
   });
 }
 
-type CalendarRead<T> =
+type ProjectRead<T> =
   | { ok: true; status: number; payload: T }
   | { ok: false; status: number; payload: unknown };
 
-async function readCalendarResponse<T>(response: Response): Promise<CalendarRead<T>> {
+async function readProjectResponse<T>(response: Response): Promise<ProjectRead<T>> {
   if (response.ok) {
     const payload: unknown = await response.json();
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      throw new Error("Calendar response did not contain an object.");
+      throw new Error("Project response did not contain an object.");
     }
     return { ok: true, status: response.status, payload: payload as T };
   }
@@ -35,13 +35,13 @@ async function readCalendarResponse<T>(response: Response): Promise<CalendarRead
 }
 
 /** Retry transient failures through the end of the response body. */
-export async function readCalendarUpdate<T>(url: string, signal: AbortSignal, request = fetch): Promise<CalendarRead<T>> {
+export async function readProjectUpdate<T>(url: string, signal: AbortSignal, request = fetch): Promise<ProjectRead<T>> {
   const options: RequestInit = { cache: "no-store", credentials: "same-origin", signal };
   for (const delay of retryDelays) {
     signal.throwIfAborted();
     try {
       const response = await request(url, options);
-      if (!isRetryableCalendarStatus(response.status)) return await readCalendarResponse<T>(response);
+      if (!isRetryableProjectStatus(response.status)) return await readProjectResponse<T>(response);
       void response.body?.cancel().catch(() => {});
     } catch (error) {
       if (signal.aborted) throw error;
@@ -49,5 +49,5 @@ export async function readCalendarUpdate<T>(url: string, signal: AbortSignal, re
     await waitForRetry(delay, signal);
   }
   signal.throwIfAborted();
-  return readCalendarResponse<T>(await request(url, options));
+  return readProjectResponse<T>(await request(url, options));
 }
