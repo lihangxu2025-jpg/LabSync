@@ -1499,7 +1499,8 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       const readSameProject = await connect(projectB);
       const readOtherProject = await connect(projectA);
       const otherProjectEvent = readOtherProject();
-      const changed = "event: resources.changed\ndata: {}";
+      const experimentsChanged = 'event: resources.changed\ndata: {"change":"experiments"}';
+      const resourcesChanged = 'event: resources.changed\ndata: {"change":"resources"}';
       const silence = Symbol("no event");
       const post = (path, body) => request(projectB, path, outsider.cookie, {
         method: "POST",
@@ -1513,7 +1514,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       const created = await post("experiments", { name: "Shared experiment" });
       assert.equal(created.status, 201);
       const { experiment } = await created.json();
-      assert.equal(await experimentEvent, changed);
+      assert.equal(await experimentEvent, experimentsChanged);
       const experiments = await request(projectB, "experiments", member.cookie);
       assert.ok((await experiments.json()).experiments.some(({ id }) => id === experiment.id));
 
@@ -1552,7 +1553,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       const completed = await post(`resources/${resource.id}/complete`);
       assert.equal(completed.status, 200);
       assert.ok(destination.isDone() && staging.isDone() && copy.isDone());
-      assert.equal(await uploadEvent, changed);
+      assert.equal(await uploadEvent, resourcesChanged);
       const listing = await getResources(projectB, member.cookie, `?experimentId=${experiment.id}`);
       assert.deepEqual((await listing.json()).resources.map(({ id }) => id), [resource.id]);
 
@@ -1565,7 +1566,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         .delete(`/labsync-test/staging/${key}`).query(true)
         .reply(403, "<Error><Code>AccessDenied</Code></Error>", { "content-type": "application/xml" });
       const failedRemoval = remove(`resources/${resource.id}`);
-      assert.equal(await fileDeletionEvent, changed);
+      assert.equal(await fileDeletionEvent, resourcesChanged);
       const afterRemoval = await getResources(projectB, member.cookie, `?experimentId=${experiment.id}`);
       assert.deepEqual((await afterRemoval.json()).resources, []);
       assert.equal((await failedRemoval).status, 503);
@@ -1580,7 +1581,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       assert.equal(await Promise.race([experimentDeletionEvent, delay(120, silence)]), silence);
 
       assert.equal((await remove(`experiments/${experiment.id}`)).status, 204);
-      assert.equal(await experimentDeletionEvent, changed);
+      assert.equal(await experimentDeletionEvent, experimentsChanged);
       const afterExperimentDeletion = await request(projectB, "experiments", member.cookie);
       assert.ok((await afterExperimentDeletion.json()).experiments.every(({ id }) => id !== experiment.id));
       assert.equal(await Promise.race([otherProjectEvent, delay(120, silence)]), silence);

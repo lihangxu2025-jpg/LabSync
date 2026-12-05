@@ -86,7 +86,7 @@ export const createExperiment: ExperimentHandler = async (request, response) => 
     });
 
     response.status(201).json({ experiment });
-    publishResourcesChange(projectId);
+    publishResourcesChange(projectId, "experiments");
   } catch (error) {
     console.error("Failed to create experiment", error);
     response.status(503).json({ error: "Failed to create experiment." });
@@ -163,7 +163,7 @@ export const deleteExperiment: RequestHandler<
       return;
     }
 
-    publishResourcesChange(projectId);
+    publishResourcesChange(projectId, "experiments");
     // The committed tombstones keep the object keys available for cleanup retries after the experiment is gone.
     for (const { objectKey } of result.expiredUploads) {
       try {

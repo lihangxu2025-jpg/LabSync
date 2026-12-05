@@ -220,7 +220,7 @@ export const completeResourceUpload: ResourceHandler = async (request, response)
         sizeBytes: sizeBytes.toString(),
       },
     });
-    publishResourcesChange(projectId);
+    publishResourcesChange(projectId, "resources");
   } catch (error) {
     if (error instanceof Error && error.message === "Cloud storage is not configured.") {
       response.status(503).json({ error: error.message });
@@ -333,7 +333,7 @@ export const deleteResource: ResourceHandler = async (request, response) => {
     }
 
     // The committed DELETING state already hides the file from readers.
-    if (result.wasAvailable) publishResourcesChange(projectId);
+    if (result.wasAvailable) publishResourcesChange(projectId, "resources");
 
     // A failed S3 operation leaves a DELETING row.
     // Retrying DELETE resumes cleanup without exposing missing files to readers.

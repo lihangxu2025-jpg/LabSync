@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readProjectUpdate } from "../src/lib/project-read.ts";
+import { readProjectList, readProjectUpdate } from "../src/lib/project-read.ts";
 
 const url = "/api/projects/project/calendar?weekStart=2026-11-16";
 
@@ -60,6 +60,35 @@ test("invalid filters and access denials return immediately", async () => {
     });
     assert.equal(response.status, status);
     assert.equal(reads, 1);
+  }
+});
+
+test("either list can report lost access and cancel the other pending list", async () => {
+  const base = "/api/projects/project";
+  for (const { denied, pending, status, issue } of [
+    { denied: "experiments", pending: "resources", status: 401, issue: "unauthorized" },
+    { denied: "resources", pending: "experiments", status: 403, issue: "forbidden" },
+  ]) {
+    const access = new AbortController();
+    const reported: string[] = [];
+    const report = (value: string) => reported.push(value);
+    let pendingSignal: AbortSignal | null | undefined;
+    const pendingRead = readProjectList(`${base}/${pending}`, new AbortController().signal, access, report,
+      async (_input, options) => {
+        pendingSignal = options?.signal;
+        return new Promise<Response>((_resolve, reject) => {
+          pendingSignal?.addEventListener("abort", () => reject(pendingSignal?.reason), { once: true });
+        });
+      });
+    const cancelled = assert.rejects(pendingRead, { name: "AbortError" });
+
+    const result = await readProjectList(`${base}/${denied}`, new AbortController().signal, access, report,
+      async () => Response.json({ error: "Access denied" }, { status }));
+
+    assert.equal(result.status, status);
+    assert.deepEqual(reported, [issue]);
+    assert.equal(pendingSignal?.aborted, true);
+    await cancelled;
   }
 });
 

@@ -1,3 +1,5 @@
+import type { AccessIssue } from "./project-access";
+
 const retryDelays = [250, 750, 1500];
 
 export function isRetryableProjectStatus(status: number) {
@@ -50,4 +52,18 @@ export async function readProjectUpdate<T>(url: string, signal: AbortSignal, req
   }
   signal.throwIfAborted();
   return readProjectResponse<T>(await request(url, options));
+}
+
+/** Stop all reads sharing this access controller as soon as a protected list denies access. */
+export function readProjectList<T>(url: string, signal: AbortSignal, access: AbortController,
+                                  onAccessIssue: (issue: AccessIssue) => void, request = fetch): Promise<ProjectRead<T>> {
+  const active = AbortSignal.any([signal, access.signal]);
+  return readProjectUpdate<T>(url, active, async (input, options) => {
+    const response = await request(input, options);
+    if (!active.aborted && (response.status === 401 || response.status === 403)) {
+      access.abort();
+      onAccessIssue(response.status === 401 ? "unauthorized" : "forbidden");
+    }
+    return response;
+  });
 }
