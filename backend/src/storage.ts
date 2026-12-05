@@ -72,7 +72,20 @@ export async function createUploadUrl(
   );
 }
 
-export async function createDownloadUrl(objectKey: string): Promise<string> {
+function downloadContentDisposition(title: string): string {
+  // Keep path separators and ASCII control characters out of the suggested filename.
+  const sanitizedTitle = title.replace(/[\x00-\x1f\x7f/\\]/g, "_").trim();
+  const filename = !sanitizedTitle || sanitizedTitle === "." || sanitizedTitle === ".." ? "download" : sanitizedTitle;
+  // filename is the quoted ASCII fallback. filename* carries the UTF-8 name without raw Unicode in the header.
+  const fallback = filename.replace(/[^\x20-\x7e]|["%]/g, "_");
+  // Encode the characters that encodeURIComponent leaves untouched but filename* does not allow.
+  const encoded = encodeURIComponent(filename).replace(/['()*]/g, (character) =>
+    `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+export async function createDownloadUrl(objectKey: string, title: string): Promise<string> {
   const { client, bucket } = getStorageConfig();
 
   return getSignedUrl(
@@ -80,6 +93,8 @@ export async function createDownloadUrl(objectKey: string): Promise<string> {
     new GetObjectCommand({
       Bucket: bucket,
       Key: objectKey,
+      // S3 applies the response header on the browser's direct download, so the override is part of the signed GET.
+      ResponseContentDisposition: downloadContentDisposition(title),
     }),
     { expiresIn: URL_EXPIRES_IN },
   );

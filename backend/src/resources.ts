@@ -255,7 +255,7 @@ export const downloadResource: ResourceHandler = async (request, response) => {
   try {
     const resource = await prisma.resource.findFirst({
       where: { id: resourceId, projectId, status: "AVAILABLE" },
-      select: { id: true, objectKey: true },
+      select: { id: true, objectKey: true, title: true },
     });
 
     if (!resource) {
@@ -264,7 +264,7 @@ export const downloadResource: ResourceHandler = async (request, response) => {
     }
 
     const { createDownloadUrl } = await import("./storage.js");
-    const downloadUrl = await createDownloadUrl(resource.objectKey);
+    const downloadUrl = await createDownloadUrl(resource.objectKey, resource.title);
 
     response.json({
       resourceId: resource.id,
