@@ -780,7 +780,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
       });
     });
 
-    await t.test("generates a signed download URL", async () => {
+    await t.test("generates a signed download URL with the resource filename", async (download) => {
       const keys = [
         "S3_REGION", "S3_ENDPOINT", "S3_BUCKET",
         "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
@@ -798,25 +798,39 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           S3_SECRET_ACCESS_KEY: "test-secret",
         });
 
-        const response = await fetch(
-          `${origin}/api/projects/${projectA}/resources/resource-a/download`,
-          {
-            headers: { cookie: member.cookie },
-            signal: AbortSignal.timeout(10_000),
-          },
-        );
+        for (const { id, title, fallback } of [
+          { id: "download-ascii", title: "labsync-storage-check.log", fallback: "labsync-storage-check.log" },
+          { id: "download-unicode", title: "实验 数据.csv", fallback: "__ __.csv" },
+        ]) {
+          await download.test(`preserves ${title}`, async (testCase) => {
+            await insertResource(id, projectA, null, title, "DATA", "AVAILABLE", 32);
+            testCase.after(() => db.query('DELETE FROM "Resource" WHERE id = $1', [id]));
 
-        assert.equal(response.status, 200);
+            const response = await fetch(
+              `${origin}/api/projects/${projectA}/resources/${id}/download`,
+              {
+                headers: { cookie: member.cookie },
+                signal: AbortSignal.timeout(10_000),
+              },
+            );
 
-        const { resourceId, downloadUrl, expiresIn } = await response.json();
-        assert.equal(resourceId, "resource-a");
-        assert.equal(expiresIn, 300);
+            assert.equal(response.status, 200);
 
-        const url = new URL(downloadUrl);
-        assert.equal(url.hostname, "127.0.0.1");
-        assert.equal(url.pathname, "/labsync-test/resource-a");
-        assert.equal(url.searchParams.get("X-Amz-Expires"), "300");
-        assert.ok(url.searchParams.has("X-Amz-Signature"));
+            const { resourceId, downloadUrl, expiresIn } = await response.json();
+            assert.equal(resourceId, id);
+            assert.equal(expiresIn, 300);
+
+            const url = new URL(downloadUrl);
+            assert.equal(url.hostname, "127.0.0.1");
+            assert.equal(url.pathname, `/labsync-test/${id}`);
+            assert.equal(url.searchParams.get("X-Amz-Expires"), "300");
+            assert.ok(url.searchParams.has("X-Amz-Signature"));
+            assert.equal(
+              url.searchParams.get("response-content-disposition"),
+              `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(title)}`,
+            );
+          });
+        }
       } finally {
         for (const [key, value] of Object.entries(previous)) {
           if (value === undefined) delete process.env[key];
