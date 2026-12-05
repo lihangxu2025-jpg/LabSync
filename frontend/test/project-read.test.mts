@@ -108,6 +108,7 @@ test("list reads still work and cancel together when AbortSignal.any is unavaila
     async () => Response.json({ experiments: [] }));
   assert.deepEqual(experiments, { ok: true, status: 200, payload: { experiments: [] } });
 
+  // Keep the file-list request pending so the denial must cancel it before this mock can settle.
   const resources = readProjectList(`${base}/resources`, new AbortController(), access, report,
     async (_input, options) => {
       const signal = options?.signal;

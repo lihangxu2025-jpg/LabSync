@@ -55,13 +55,14 @@ export async function readProjectUpdate<T>(url: string, signal: AbortSignal, req
 }
 
 /**
- * Each list owns its request controller. The shared access controller can cancel both requests, including
- * on browsers without AbortSignal.any. A 401 or 403 triggers that cancellation as soon as headers arrive.
+ * Each list owns a request controller for filter changes and unmounts. Forward shared access loss to that
+ * controller through abort events, which work on browsers without AbortSignal.any.
  */
 export async function readProjectList<T>(url: string, controller: AbortController, access: AbortController,
                                         onAccessIssue: (issue: AccessIssue) => void, request = fetch): Promise<ProjectRead<T>> {
   const { signal } = controller;
   const abortForAccess = () => controller.abort(access.signal.reason);
+  // If access was already lost, abort before readProjectUpdate can issue a request.
   if (access.signal.aborted) abortForAccess();
   else access.signal.addEventListener("abort", abortForAccess, { once: true });
 
@@ -69,12 +70,14 @@ export async function readProjectList<T>(url: string, controller: AbortControlle
     return await readProjectUpdate<T>(url, signal, async (input, options) => {
       const response = await request(input, options);
       if (!signal.aborted && (response.status === 401 || response.status === 403)) {
+        // Cancel both reads at the response headers. The denial body may still be pending.
         access.abort();
         onAccessIssue(response.status === 401 ? "unauthorized" : "forbidden");
       }
       return response;
     });
   } finally {
+    // Completed reads and locally cancelled reads both detach from the shared signal.
     access.signal.removeEventListener("abort", abortForAccess);
   }
 }
