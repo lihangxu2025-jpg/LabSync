@@ -8,12 +8,15 @@ import { Card, CardContent } from "@/components/ui/card";
 import { affectsCandidates, parseCalendarChange } from "@/lib/calendar-events";
 import { isRetryableProjectStatus, readProjectUpdate } from "@/lib/project-read";
 import {
+  candidateResultsRequest,
+  candidateSelectionFromQuery,
   currentCandidateView,
   keepsCandidateSubscription,
-  nextCandidateView,
+  nextCandidatePage,
+  readCandidatePage,
   recoverCandidateInvitees,
-  type CandidateErrorResponse,
-  type CandidateOutcome,
+  type CandidatePageOutcome,
+  type CandidatePageState,
   type CandidateView,
 } from "@/lib/candidate-view";
 import { cn } from "@/lib/utils";
@@ -26,11 +29,7 @@ import {
   snapToMonday,
 } from "@/lib/toronto-time";
 
-/**
- * Fields read from GET /calendar/candidates. One response carries the ranking and the whole roster's
- * reply status from the same database snapshot, so the page needs no separate GET /calendar.
- */
-type Member = MemberStatus;
+/** Rankings and member reply status come from the same candidates response. */
 type Candidate = {
   startsAt: string;
   endsAt: string;
@@ -38,7 +37,7 @@ type Candidate = {
   unavailableUserIds: string[];
   fullAttendance: boolean;
 };
-type CandidatesResponse = { inviteeIds: string[]; members: Member[]; hasFullAttendance: boolean; candidates: Candidate[] };
+type CandidatesResponse = { inviteeIds: string[]; members: MemberStatus[]; hasFullAttendance: boolean; candidates: Candidate[] };
 
 const durations = [30, 60, 90] as const;
 type Duration = (typeof durations)[number];
@@ -48,31 +47,7 @@ function initialDuration(value: string | null): Duration {
   return durations.includes(parsed as Duration) ? parsed as Duration : 60;
 }
 
-/**
- * "all" queries the whole roster by omitting userIds. "custom" sends exactly the listed IDs,
- * so clearing every box is a distinct state rather than a silent fallback to the whole group.
- */
-type Selection = { mode: "all" } | { mode: "custom"; ids: string[] };
-
 type ViewState = CandidateView<CandidatesResponse>;
-
-class RequestError extends Error {
-  constructor(readonly status: number, message: string, readonly payload: CandidateErrorResponse | null) {
-    super(message);
-  }
-}
-
-/**
- * Fetch one same-origin API route with the session cookie and turn HTTP failures into RequestError.
- */
-async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
-  const result = await readProjectUpdate<T>(url, signal);
-  if (!result.ok) {
-    const body = result.payload as CandidateErrorResponse | null;
-    throw new RequestError(result.status, typeof body?.error === "string" ? body.error : `Request failed (${result.status}).`, body);
-  }
-  return result.payload;
-}
 
 export default function CandidateResults({ projectId, defaultWeekStart }: {
   projectId: string;
@@ -84,23 +59,16 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
   const urlWeekStart = parseMonday(searchParams.get("weekStart"));
   const weekStart = urlWeekStart ?? defaultWeekStart;
   const [duration, setDuration] = useState<Duration>(() => initialDuration(searchParams.get("durationMinutes")));
-  const [selection, setSelection] = useState<Selection>(() => {
-    if (!searchParams.has("userIds")) return { mode: "all" };
-    const ids = [...new Set((searchParams.get("userIds") ?? "").split(",").filter(Boolean))].sort();
-    return { mode: "custom", ids };
-  });
-  // Names for the member checkboxes. The page is keyed by project, so these always belong to this project.
-  // They are cleared on 401 or 403 so that names never outlive the access that revealed them.
-  const [roster, setRoster] = useState<Member[] | null>(null);
-  const [view, setView] = useState<ViewState | null>(null);
+  const [selection, setSelection] = useState(() => candidateSelectionFromQuery(searchParams.get("userIds")));
+  const [{ roster, view }, setPage] = useState<CandidatePageState<CandidatesResponse>>({ roster: null, view: null });
   const [attempt, setAttempt] = useState(0);
   // Bumped by live updates. It refetches with the current filters but is not part of the view key,
   // so the results on screen stay until the refreshed ones arrive.
   const [liveRevision, setLiveRevision] = useState(0);
 
-  const selectionKey = selection.mode === "all" ? "all" : selection.ids.join(",");
-  const noneSelected = selection.mode === "custom" && selection.ids.length === 0;
-  const key = `${weekStart}|${duration}|${selectionKey}|${attempt}`;
+  const { kind: requestKind, path: requestPath, key: requestKey } = candidateResultsRequest(projectId, weekStart, duration, selection);
+  const noneSelected = requestKind === "roster";
+  const key = `${requestKey}|${attempt}`;
 
   /**
    * Change the week by rewriting ?weekStart=. Next.js integrates replaceState with useSearchParams.
@@ -129,50 +97,41 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
   }, [duration, selection]);
 
   useEffect(() => {
-    if (noneSelected && roster !== null) return;
     const controller = new AbortController();
-    const base = `/api/projects/${encodeURIComponent(projectId)}/calendar`;
-    const query = new URLSearchParams({ weekStart, durationMinutes: String(duration) });
-    if (selection.mode === "custom" && !noneSelected) query.set("userIds", selection.ids.join(","));
+    const finish = (outcome: CandidatePageOutcome<CandidatesResponse>) =>
+      setPage((previous) => nextCandidatePage(previous, key, outcome));
+    readCandidatePage<CandidatesResponse>({ kind: requestKind, path: requestPath }, controller.signal, readProjectUpdate).then((outcome) => {
+      // Ignore late responses from superseded filters, including their access denials.
+      if (controller.signal.aborted) return;
+      if (outcome.kind !== "httpError") {
+        finish(outcome);
+        return;
+      }
 
-    // One request returns the candidates and the whole roster's reply status from the same snapshot,
-    // even when only some members are invited. The cards read status only from this response.
-    const finish = (outcome: CandidateOutcome<CandidatesResponse>) =>
-      setView((previous) => nextCandidateView(previous, key, outcome));
-    getJson<CandidatesResponse>(`${base}/candidates?${query}`, controller.signal).then((results) => {
-      if (controller.signal.aborted) return;
-      setRoster(results.members);
-      finish({ kind: "success", results });
-    }, (error: unknown) => {
-      if (controller.signal.aborted) return;
-      if (!(error instanceof RequestError)) {
-        finish({ kind: "failure", message: "Could not reach the server. Check your connection and try again." });
-        return;
-      }
-      if (error.status === 401 || error.status === 403) {
-        // Names never outlive the access that revealed them.
-        setRoster(null);
-        finish({ kind: error.status === 401 ? "unauthorized" : "forbidden" });
-        return;
-      }
-      const recovery = selection.mode === "custom" && recoverCandidateInvitees(error.status, error.payload, selection.ids);
+      const { status, payload } = outcome;
+      const recovery = requestKind === "candidates" && selection.mode === "custom" &&
+        recoverCandidateInvitees(status, payload, selection.ids);
       if (recovery) {
-        setRoster(recovery.members);
-        setView((previous) => previous?.key === key ? null : previous);
+        setPage((previous) => ({ roster: recovery.members, view: previous.view?.key === key ? null : previous.view }));
         setSelection((current) => current === selection ? { mode: "custom", ids: recovery.ids } : current);
         return;
       }
-      finish({ kind: isRetryableProjectStatus(error.status) ? "failure" : "rejected", message: error.message });
+      const message = typeof payload?.error === "string" ? payload.error : `Request failed (${status}).`;
+      finish({ kind: isRetryableProjectStatus(status) ? "failure" : "rejected", message });
+    }, () => {
+      if (!controller.signal.aborted) {
+        finish({ kind: "failure", message: "Could not reach the server. Check your connection and try again." });
+      }
     });
     // Abort the previous request whenever a filter changes or the page unmounts.
     return () => controller.abort();
-    // The key already encodes every filter input, so the other values read above cannot be stale.
-  }, [key, projectId, liveRevision]);
+    // The request key includes the selected week even when the roster URL stays the same.
+  }, [key, requestKind, requestPath, selection, liveRevision]);
 
   const current = currentCandidateView(view, key);
   const accessDenied = current?.status === "unauthorized" || current?.status === "forbidden";
-  // Subscribe once results have loaded for a member; signed-out and nonmember views do not connect.
-  const canSubscribe = keepsCandidateSubscription(view);
+  // Availability events refresh rankings. An empty selection only needs the roster read.
+  const canSubscribe = !noneSelected && keepsCandidateSubscription(view);
   const weekStartRef = useRef(weekStart);
   weekStartRef.current = weekStart;
 
