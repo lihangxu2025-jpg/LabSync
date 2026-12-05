@@ -798,6 +798,7 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
           S3_SECRET_ACCESS_KEY: "test-secret",
         });
 
+        // The object keys differ from the titles so these cases catch downloads named after storage IDs.
         for (const { id, title, fallback } of [
           { id: "download-ascii", title: "labsync-storage-check.log", fallback: "labsync-storage-check.log" },
           { id: "download-unicode", title: "实验 数据.csv", fallback: "__ __.csv" },

@@ -73,8 +73,10 @@ export async function createUploadUrl(
 }
 
 function downloadContentDisposition(title: string): string {
+  // Keep path separators and ASCII control characters out of the suggested filename.
   const sanitizedTitle = title.replace(/[\x00-\x1f\x7f/\\]/g, "_").trim();
   const filename = !sanitizedTitle || sanitizedTitle === "." || sanitizedTitle === ".." ? "download" : sanitizedTitle;
+  // filename is the quoted ASCII fallback. filename* carries the UTF-8 name without raw Unicode in the header.
   const fallback = filename.replace(/[^\x20-\x7e]|["%]/g, "_");
   // Encode the characters that encodeURIComponent leaves untouched but filename* does not allow.
   const encoded = encodeURIComponent(filename).replace(/['()*]/g, (character) =>
@@ -91,6 +93,7 @@ export async function createDownloadUrl(objectKey: string, title: string): Promi
     new GetObjectCommand({
       Bucket: bucket,
       Key: objectKey,
+      // S3 applies the response header on the browser's direct download, so the override is part of the signed GET.
       ResponseContentDisposition: downloadContentDisposition(title),
     }),
     { expiresIn: URL_EXPIRES_IN },
