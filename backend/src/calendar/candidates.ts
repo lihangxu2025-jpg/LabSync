@@ -21,6 +21,12 @@ export type MeetingCandidate = TimeInterval & Attendance & { fullAttendance: boo
  */
 export function attendanceFromSegments(segments: readonly OverlapSegment[], inviteeIds: readonly string[],
                                        startsAt: Date, endsAt: Date): Attendance {
+  return attendanceInRange(segments, inviteeIds, startsAt, endsAt);
+}
+
+function attendanceInRange(segments: readonly OverlapSegment[], inviteeIds: readonly string[],
+                           startsAt: Date, endsAt: Date,
+                           membersBySegment?: Map<OverlapSegment, ReadonlySet<string>>): Attendance {
   const [start, end] = [startsAt.getTime(), endsAt.getTime()];
   if (!(start < end)) throw new RangeError("A meeting must end after it starts.");
 
@@ -39,7 +45,11 @@ export function attendanceFromSegments(segments: readonly OverlapSegment[], invi
   for (let index = low; index < segments.length && cursor < end && available.length > 0; index++) {
     const segment = segments[index];
     if (segment.startsAt.getTime() > cursor) break;
-    const present = new Set(segment.availableUserIds);
+    let present = membersBySegment?.get(segment);
+    if (!present) {
+      present = new Set(segment.availableUserIds);
+      membersBySegment?.set(segment, present);
+    }
     available = available.filter((id) => present.has(id));
     cursor = segment.endsAt.getTime();
   }
@@ -78,6 +88,8 @@ export function rankMeetingCandidates({ segments, inviteeIds, durationMinutes, r
   const invitees = [...new Set(inviteeIds)].sort();
   const durationInMilliseconds = durationMinutes * 60 * 1000;
   const candidates: MeetingCandidate[] = [];
+  // Starts can overlap the same segment. Build its membership set once for this ranking.
+  const membersBySegment = new Map<OverlapSegment, ReadonlySet<string>>();
 
   // Step in absolute time. Toronto offsets are whole hours, so steps from local midnight stay on :00 and :30,
   // and a daylight saving week naturally has two more or two fewer starts.
@@ -85,7 +97,7 @@ export function rankMeetingCandidates({ segments, inviteeIds, durationMinutes, r
        start += stepInMilliseconds) {
     const startsAt = new Date(start);
     const endsAt = new Date(start + durationInMilliseconds);
-    const attendance = attendanceFromSegments(segments, invitees, startsAt, endsAt);
+    const attendance = attendanceInRange(segments, invitees, startsAt, endsAt, membersBySegment);
     // Starts where no invitee can attend carry no information and are omitted.
     if (attendance.availableUserIds.length === 0) continue;
     candidates.push({ startsAt, endsAt, ...attendance, fullAttendance: attendance.unavailableUserIds.length === 0 });
