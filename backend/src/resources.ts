@@ -1,5 +1,6 @@
 import type { RequestHandler } from "express";
 
+import { publishResourcesChange } from "./calendar/events.js";
 import { prisma } from "./db.js";
 
 type ProjectParams = { projectId: string; resourceId?: string };
@@ -219,6 +220,7 @@ export const completeResourceUpload: ResourceHandler = async (request, response)
         sizeBytes: sizeBytes.toString(),
       },
     });
+    publishResourcesChange(projectId, "resources");
   } catch (error) {
     if (error instanceof Error && error.message === "Cloud storage is not configured.") {
       response.status(503).json({ error: error.message });
@@ -322,7 +324,7 @@ export const deleteResource: ResourceHandler = async (request, response) => {
           data: { status: "DELETING" },
         });
       }
-      return { status: 204, objectKey: resource.objectKey };
+      return { status: 204, objectKey: resource.objectKey, wasAvailable: resource.status === "AVAILABLE" };
     });
 
     if (!result.objectKey) {
@@ -330,7 +332,10 @@ export const deleteResource: ResourceHandler = async (request, response) => {
       return;
     }
 
-    // A failed S3 operation or database delete leaves a DELETING row.
+    // The committed DELETING state already hides the file from readers.
+    if (result.wasAvailable) publishResourcesChange(projectId, "resources");
+
+    // A failed S3 operation leaves a DELETING row.
     // Retrying DELETE resumes cleanup without exposing missing files to readers.
     const { deleteResourceObjects } = await import("./storage.js");
     await deleteResourceObjects(result.objectKey);

@@ -14,10 +14,12 @@ export function parseCalendarEventId(value: unknown) {
 }
 
 /**
- * Every change uses the calendar.changed event; data.change says what changed so clients can choose what to
+ * Calendar changes use the calendar.changed event; data.change says what changed so clients can choose what to
  * reread. Meeting changes can span weeks, so they carry no week. Availability belongs to one week.
  */
 const meetingChanged = 'event: calendar.changed\ndata: {"change":"meeting"}\n\n';
+const resourcesChanged = (change: "experiments" | "resources") =>
+  `event: resources.changed\ndata: ${JSON.stringify({ change })}\n\n`;
 const availabilityChanged = (weekStart: string, saveId?: string) =>
   `event: calendar.changed\ndata: ${JSON.stringify({ change: "availability", weekStart, saveId })}\n\n`;
 
@@ -25,6 +27,11 @@ function publish(projectId: string, frame: string, source?: Parameters<Notify>[1
   for (const notify of subscriptions.get(projectId) ?? []) {
     notify(frame, source);
   }
+}
+
+/** Identify the affected list after a write commits. Clients fetch its contents through the authorized read. */
+export function publishResourcesChange(projectId: string, change: "experiments" | "resources") {
+  publish(projectId, resourcesChanged(change));
 }
 
 /**
@@ -58,7 +65,7 @@ export const subscribeToCalendar: ProjectHandler = (request, response) => {
   let closed = false;
   let waitingForDrain = false;
   // Frames held back while writes are paused. Identical frames ask for the same reread, so a Set keeps one each:
-  // at most one meeting change and one availability change per week, in first-seen order.
+  // one change per resource list, one meeting change, and one availability change per week, in first-seen order.
   const pending = new Set<string>();
 
   function send(frame: string) {

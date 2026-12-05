@@ -1,8 +1,9 @@
 "use client";
 
 import { useSelectedLayoutSegment } from "next/navigation";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import SignInLink from "@/components/auth/SignInLink";
+import { readProjectList } from "@/lib/project-read";
 import { cn } from "@/lib/utils";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 
@@ -33,6 +34,7 @@ type Deletion = {
 };
 
 const operationNoticeDelayMs = 250;
+const eventReconnectDelayMs = 3_000;
 
 export default function ResourceManager({ projectId }: { projectId: string }) {
   const visible = useSelectedLayoutSegment() === "resources";
@@ -46,14 +48,14 @@ export default function ResourceManager({ projectId }: { projectId: string }) {
 
 function ResourceView({ projectId, visible }: { projectId: string; visible: boolean }) {
   const [experiments, setExperiments] = useState<Experiment[]>([]);
-  const [resources, setResources] = useState<Resource[]>([]);
-  const [listRefresh, setListRefresh] = useState(0);
+  const [resourceList, setResourceList] = useState<{ path: string; resources: Resource[] } | null>(null);
+  const [experimentRefresh, setExperimentRefresh] = useState(0);
+  const [resourceRefresh, setResourceRefresh] = useState(0);
   const [visit, setVisit] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [refreshFailed, setRefreshFailed] = useState(false);
-  const loadedResourcePath = useRef<string | null>(null);
-  const loadedExperimentsVisit = useRef(-1);
+  const [experimentsLoaded, setExperimentsLoaded] = useState(false);
+  const [experimentReadFailed, setExperimentReadFailed] = useState(false);
+  const [failedResourcePath, setFailedResourcePath] = useState<string | null>(null);
+  const listAccess = useRef(new AbortController());
   const experimentWriteRevision = useRef(0);
   const initialReadFinished = useRef(false);
   const wasVisible = useRef(visible);
@@ -78,13 +80,28 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const deleteInFlight = useRef(false);
   // Uploader names for the file table; the list still works if this read fails.
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
-  const [hasLoaded, setHasLoaded] = useState(false);
   const uploadDialogRef = useRef<HTMLDialogElement>(null);
   const experimentDialogRef = useRef<HTMLDialogElement>(null);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const resourceListTitleRef = useRef<HTMLHeadingElement>(null);
   const deletePending = deletion !== null && deletion.phase !== "ready";
+  const projectPath = `/api/projects/${encodeURIComponent(projectId)}`;
+  const resourcePath = `${projectPath}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`;
+  // A previous list can stay cached while switching filters. Only show rows for the active request path.
+  const currentResourceList = resourceList?.path === resourcePath ? resourceList : null;
+  const resources = currentResourceList?.resources ?? [];
+  const hasLoaded = experimentsLoaded && resourceList !== null;
+  const resourceReadFailed = failedResourcePath === resourcePath;
+  const loading = !experimentsLoaded || (!currentResourceList && !resourceReadFailed);
+  // After loading the page once, a failed filter read should keep open forms mounted and offer a retry.
+  const error = (experimentReadFailed && !experimentsLoaded) || (resourceReadFailed && resourceList === null);
+  const refreshFailed = experimentReadFailed || resourceReadFailed;
+
+  const refreshBothLists = useCallback(() => {
+    setExperimentRefresh((current) => current + 1);
+    setResourceRefresh((current) => current + 1);
+  }, []);
 
   useLayoutEffect(() => {
     if (!visible) {
@@ -114,106 +131,130 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
    * dropping experiments and files loaded under the old access.
    * Operation-level 403s, such as deleting another member's file, never reach this function.
    */
-  function showAccessIssue(issue: AccessIssue) {
+  const showAccessIssue = useCallback((issue: AccessIssue) => {
+    listAccess.current.abort();
     deleteDialogRef.current?.close();
     setDeletion(null);
-    loadedResourcePath.current = null;
     setExperiments([]);
-    setResources([]);
+    setExperimentsLoaded(false);
+    setResourceList(null);
+    initialReadFinished.current = true;
     setUploadMessage("");
     setUploadError("");
     setCreateError("");
     setAccessIssue(issue);
-  }
+  }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const base = `/api/projects/${encodeURIComponent(projectId)}`;
-    const resourcePath = `${base}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`;
-    const refreshing = loadedResourcePath.current === resourcePath;
-    const loadExperiments = !refreshing || loadedExperimentsVisit.current !== visit;
-    const experimentReadRevision = experimentWriteRevision.current;
-    const options = { signal: controller.signal, cache: "no-store" } as const;
-
-    async function loadData() {
-      let needsUnfilteredRead = false;
-      if (!refreshing) setLoading(true);
-      setError("");
-      setRefreshFailed(false);
+    if (listAccess.current.signal.aborted) {
+      // Start fresh before the list effects run on a new visit. Older reads still hold the aborted controller.
+      listAccess.current = new AbortController();
       setAccessIssue(null);
+    }
+  }, [visit]);
 
+  useEffect(() => {
+    const access = listAccess.current;
+    if (access.signal.aborted) return;
+    const controller = new AbortController();
+    const writeRevision = experimentWriteRevision.current;
+    const isCurrent = () => !controller.signal.aborted && !access.signal.aborted;
+    setExperimentReadFailed(false);
+
+    async function loadExperiments() {
       try {
-        const [experimentsResponse, resourcesResponse] = await Promise.all([
-          loadExperiments ? fetch(`${base}/experiments`, options) : null,
-          fetch(resourcePath, options),
-        ]);
-
-        const statuses = [experimentsResponse?.status, resourcesResponse.status];
-        if (statuses.includes(401) || statuses.includes(403)) {
-          if (!controller.signal.aborted) {
-            // Drop data from an earlier session so it is not shown without access.
-            loadedResourcePath.current = null;
-            setExperiments([]);
-            setResources([]);
-            setDeletion(null);
-            setAccessIssue(statuses.includes(401) ? "unauthorized" : "forbidden");
-          }
-          return;
-        }
-        if ((experimentsResponse && !experimentsResponse.ok) || !resourcesResponse.ok) {
-          throw new Error("Failed to load project data.");
-        }
-
-        const experimentsData = await experimentsResponse?.json() as { experiments: Experiment[] } | undefined;
-        const resourcesData = await resourcesResponse.json() as { resources: Resource[] };
-
-        if (!controller.signal.aborted) {
-          // A read started before a confirmed write may contain an older experiment list.
-          if (experimentsData && experimentReadRevision === experimentWriteRevision.current) {
-            const nextExperiments = experimentsData.experiments;
-            loadedExperimentsVisit.current = visit;
-            setExperiments(nextExperiments);
-            setUploadExperiment((current) => nextExperiments.some(({ id }) => id === current) ? current : "");
-
-            if (selectedExperiment && !nextExperiments.some(({ id }) => id === selectedExperiment)) {
-              // These rows were fetched for the deleted experiment. Changing the selection starts an unfiltered read.
-              needsUnfilteredRead = true;
-              setResources([]);
-              setSelectedExperiment("");
-              return;
-            }
-          }
-          loadedResourcePath.current = resourcePath;
-          setResources(resourcesData.resources);
-          setHasLoaded(true);
-        }
+        const result = await readProjectList<{ experiments: Experiment[] }>(
+          `${projectPath}/experiments`, controller.signal, access, showAccessIssue,
+        );
+        // A read started before a confirmed write may contain an older experiment list.
+        if (!isCurrent() || writeRevision !== experimentWriteRevision.current) return;
+        if (!result.ok) throw new Error("Failed to load experiments.");
+        const nextExperiments = result.payload.experiments;
+        const experimentIds = new Set(nextExperiments.map(({ id }) => id));
+        setExperiments(nextExperiments);
+        setExperimentsLoaded(true);
+        // Preserve the upload draft and clear its destination only if the experiment is gone.
+        setUploadExperiment((current) => experimentIds.has(current) ? current : "");
+        // Resetting a deleted selection starts a new unfiltered resource read.
+        setSelectedExperiment((current) => experimentIds.has(current) ? current : "");
       } catch {
-        if (!controller.signal.aborted) {
-          if (refreshing) {
-            setRefreshFailed(true);
-          } else {
-            loadedResourcePath.current = null;
-            setResources([]);
-            setError("Could not load project resources. Please check your access.");
-          }
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          initialReadFinished.current = true;
-          setLoading(needsUnfilteredRead);
-        }
+        if (isCurrent() && writeRevision === experimentWriteRevision.current) setExperimentReadFailed(true);
       }
     }
 
-    void loadData();
+    void loadExperiments();
     return () => controller.abort();
-  }, [projectId, selectedExperiment, listRefresh, visit]);
+  }, [projectPath, experimentRefresh, visit, showAccessIssue]);
 
-  function selectExperiment(experimentId: string) {
-    if (experimentId === selectedExperiment) return;
-    setLoading(true);
-    setSelectedExperiment(experimentId);
-  }
+  useEffect(() => {
+    const access = listAccess.current;
+    if (access.signal.aborted) return;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && !access.signal.aborted;
+    setFailedResourcePath(null);
+
+    async function loadResources() {
+      try {
+        const result = await readProjectList<{ resources: Resource[] }>(
+          resourcePath, controller.signal, access, showAccessIssue,
+        );
+        if (!isCurrent()) return;
+        if (!result.ok) throw new Error("Failed to load resources.");
+        setResourceList({ path: resourcePath, resources: result.payload.resources });
+      } catch {
+        if (isCurrent()) setFailedResourcePath(resourcePath);
+      } finally {
+        if (isCurrent()) initialReadFinished.current = true;
+      }
+    }
+
+    void loadResources();
+    return () => controller.abort();
+  }, [resourcePath, resourceRefresh, visit, showAccessIssue]);
+
+  useEffect(() => {
+    if (!visible || accessIssue) return;
+
+    const eventsPath = `${projectPath}/events`;
+    let stream: EventSource;
+    let reconnectTimer: number | undefined;
+
+    function connect() {
+      stream = new EventSource(eventsPath);
+      // The stream has no replay, so every connection rereads both lists to recover missed changes.
+      stream.addEventListener("open", refreshBothLists);
+      stream.addEventListener("resources.changed", (event) => {
+        try {
+          const change: unknown = JSON.parse(event.data)?.change;
+          if (change === "experiments") {
+            setExperimentRefresh((current) => current + 1);
+            return;
+          }
+          if (change === "resources") {
+            setResourceRefresh((current) => current + 1);
+            return;
+          }
+        } catch {
+          // An invalid payload falls back to refreshing both lists, like an older server's empty payload.
+        }
+        refreshBothLists();
+      });
+      stream.addEventListener("error", () => {
+        if (stream.readyState !== EventSource.CLOSED) return;
+        // Check access through the list APIs and retry terminal failures, such as an HTTP proxy error.
+        refreshBothLists();
+        reconnectTimer = window.setTimeout(connect, eventReconnectDelayMs);
+      });
+    }
+
+    connect();
+    window.addEventListener("online", refreshBothLists);
+    return () => {
+      stream.close();
+      window.clearTimeout(reconnectTimer);
+      window.removeEventListener("online", refreshBothLists);
+    };
+  }, [projectPath, visible, accessIssue, refreshBothLists]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -259,6 +300,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       const { experiment } = (await response.json()) as { experiment: Experiment };
       experimentWriteRevision.current += 1;
       setExperiments((current) => [experiment, ...current.filter(({ id }) => id !== experiment.id)]);
+      setExperimentRefresh((current) => current + 1);
       setName("");
       setDescription("");
       experimentDialogRef.current?.close();
@@ -306,7 +348,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       await throwIfProjectAccessLost(projectId, initResponse);
       if (initResponse.status === 404 && uploadExperiment) {
         // Refresh the choices and keep the selected file so the user can retry with a valid destination.
-        setVisit((current) => current + 1);
+        setExperimentRefresh((current) => current + 1);
         throw new Error("That experiment is no longer available. Choose an experiment or upload without one.");
       }
       if (!initResponse.ok) {
@@ -353,7 +395,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       if (fileInputRef.current) fileInputRef.current.value = "";
 
       // Reload through the active filter's effect so changing filters cancels this read too.
-      setListRefresh((current) => current + 1);
+      setResourceRefresh((current) => current + 1);
     } catch (error) {
       if (error instanceof ProjectAccessError) {
         showAccessIssue(error.issue);
@@ -451,10 +493,14 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         experimentWriteRevision.current += 1;
         setExperiments((current) => current.filter((experiment) => experiment.id !== targetId));
         setUploadExperiment((current) => (current === targetId ? "" : current));
-        if (selectedExperiment === targetId) selectExperiment("");
+        setSelectedExperiment((current) => (current === targetId ? "" : current));
+        setExperimentRefresh((current) => current + 1);
       } else {
-        setResources((current) => current.filter((resource) => resource.id !== targetId));
-        setListRefresh((current) => current + 1);
+        setResourceList((current) => current && {
+          ...current,
+          resources: current.resources.filter((resource) => resource.id !== targetId),
+        });
+        setResourceRefresh((current) => current + 1);
       }
     } catch (error) {
       if (error instanceof ProjectAccessError) {
@@ -539,7 +585,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       <>
         {heading}
         <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-800">
-          {error}
+          Could not load project resources. Please check your access.
         </p>
       </>
     );
@@ -553,7 +599,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         <nav aria-label="Filter by experiment"
           className="flex min-w-0 gap-1.5 overflow-x-auto pb-1 min-[900px]:max-h-full min-[900px]:flex-col min-[900px]:gap-0.5 min-[900px]:overflow-visible min-[900px]:pb-0">
           <ExperimentLink active={selectedExperiment === ""} label="All resources" badge="≡"
-            badgeClass="bg-slate-100 text-slate-600" onSelect={() => selectExperiment("")} />
+            badgeClass="bg-slate-100 text-slate-600" onSelect={() => setSelectedExperiment("")} />
           <div className="mt-4 mb-1 hidden shrink-0 items-center justify-between px-2.5 min-[900px]:flex">
             <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Experiments</span>
             <button type="button" onClick={openNewExperiment} aria-label="New experiment" disabled={!hasLoaded}
@@ -563,7 +609,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
             {experiments.map((experiment) => (
               <ExperimentLink key={experiment.id} active={selectedExperiment === experiment.id} label={experiment.name}
                 badge={experimentInitials(experiment.name)} badgeClass={experimentColor(experiment.id)}
-                onSelect={() => selectExperiment(experiment.id)} />
+                onSelect={() => setSelectedExperiment(experiment.id)} />
             ))}
             {hasLoaded && experiments.length === 0 && (
               <button type="button" onClick={openNewExperiment}
@@ -593,7 +639,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
             </p>
             <div className="mt-2 flex min-h-5 items-center justify-between gap-3 text-xs">
               <p className="flex shrink-0 gap-3 text-slate-500">
-                {!loading && (
+                {!loading && currentResourceList && (
                   <>
                     <span>{resources.length} {resources.length === 1 ? "file" : "files"}</span>
                     {totalBytes > 0 && <span>{formatBytes(totalBytes)}</span>}
@@ -603,8 +649,8 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
               <p role="status" className={cn("text-right", refreshFailed ? "text-amber-900" : "text-emerald-700")}>
                 {refreshFailed ? (
                   <>
-                    Could not update the file list. {" "}
-                    <button type="button" className="font-medium underline" onClick={() => setListRefresh((current) => current + 1)}>
+                    Could not update the resources. {" "}
+                    <button type="button" className="font-medium underline" onClick={refreshBothLists}>
                       Retry update
                     </button>
                   </>
@@ -617,7 +663,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
             className="max-h-[65dvh] min-h-0 overflow-auto overscroll-contain rounded-b-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 [@media(min-height:30rem)]:max-h-none">
             {loading ? (
               <p role="status" className="px-5 py-12 text-center text-sm text-slate-600">Loading resources...</p>
-            ) : resources.length === 0 ? (
+            ) : !currentResourceList ? null : resources.length === 0 ? (
               <div className="px-5 py-14 text-center">
                 <div aria-hidden="true" className="mx-auto mb-4 grid size-14 place-items-center rounded-2xl bg-blue-50 text-2xl text-blue-600">↑</div>
                 <h3 className="font-semibold">{selected ? "No files in this experiment yet" : "Share your first file"}</h3>

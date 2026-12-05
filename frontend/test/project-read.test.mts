@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readCalendarUpdate } from "../src/lib/calendar-read.ts";
+import { readProjectList, readProjectUpdate } from "../src/lib/project-read.ts";
 
 const url = "/api/projects/project/calendar?weekStart=2026-11-16";
 
 test("the only live update is recovered after a temporary HTTP failure", async () => {
   let reads = 0;
   const signal = new AbortController().signal;
-  const response = await readCalendarUpdate(url, signal, async (input, options) => {
+  const response = await readProjectUpdate(url, signal, async (input, options) => {
     assert.equal(input, url);
     assert.equal(options?.signal, signal);
     assert.equal(options?.cache, "no-store");
@@ -20,7 +20,7 @@ test("the only live update is recovered after a temporary HTTP failure", async (
 
 test("the only live update is recovered after a network failure", async () => {
   let reads = 0;
-  const response = await readCalendarUpdate(url, new AbortController().signal, async () => {
+  const response = await readProjectUpdate(url, new AbortController().signal, async () => {
     reads += 1;
     if (reads === 1) throw new TypeError("Connection reset");
     return Response.json({ updated: true });
@@ -31,7 +31,7 @@ test("the only live update is recovered after a network failure", async () => {
 
 test("a live read retries when the successful response body disconnects", async () => {
   let reads = 0;
-  const result = await readCalendarUpdate(url, new AbortController().signal, async () => {
+  const result = await readProjectUpdate(url, new AbortController().signal, async () => {
     if (++reads > 1) return Response.json({ updated: true });
     const body = new ReadableStream({
       start(controller) { controller.enqueue(new TextEncoder().encode('{"updated":')); },
@@ -45,7 +45,7 @@ test("a live read retries when the successful response body disconnects", async 
 
 test("a live read retries an incomplete JSON response", async () => {
   let reads = 0;
-  const result = await readCalendarUpdate(url, new AbortController().signal, async () =>
+  const result = await readProjectUpdate(url, new AbortController().signal, async () =>
     ++reads === 1 ? new Response('{"updated":') : Response.json({ updated: true }));
   assert.deepEqual(result.payload, { updated: true });
   assert.equal(reads, 2);
@@ -54,7 +54,7 @@ test("a live read retries an incomplete JSON response", async () => {
 test("invalid filters and access denials return immediately", async () => {
   for (const status of [400, 401, 403]) {
     let reads = 0;
-    const response = await readCalendarUpdate(url, new AbortController().signal, async () => {
+    const response = await readProjectUpdate(url, new AbortController().signal, async () => {
       reads += 1;
       return new Response('{"error":', { status });
     });
@@ -63,9 +63,38 @@ test("invalid filters and access denials return immediately", async () => {
   }
 });
 
+test("either list can report lost access and cancel the other pending list", async () => {
+  const base = "/api/projects/project";
+  for (const { denied, pending, status, issue } of [
+    { denied: "experiments", pending: "resources", status: 401, issue: "unauthorized" },
+    { denied: "resources", pending: "experiments", status: 403, issue: "forbidden" },
+  ]) {
+    const access = new AbortController();
+    const reported: string[] = [];
+    const report = (value: string) => reported.push(value);
+    let pendingSignal: AbortSignal | null | undefined;
+    const pendingRead = readProjectList(`${base}/${pending}`, new AbortController().signal, access, report,
+      async (_input, options) => {
+        pendingSignal = options?.signal;
+        return new Promise<Response>((_resolve, reject) => {
+          pendingSignal?.addEventListener("abort", () => reject(pendingSignal?.reason), { once: true });
+        });
+      });
+    const cancelled = assert.rejects(pendingRead, { name: "AbortError" });
+
+    const result = await readProjectList(`${base}/${denied}`, new AbortController().signal, access, report,
+      async () => Response.json({ error: "Access denied" }, { status }));
+
+    assert.equal(result.status, status);
+    assert.deepEqual(reported, [issue]);
+    assert.equal(pendingSignal?.aborted, true);
+    await cancelled;
+  }
+});
+
 test("persistent failures stop after three retries and return the last response", async () => {
   let reads = 0;
-  const response = await readCalendarUpdate(url, new AbortController().signal, async () => {
+  const response = await readProjectUpdate(url, new AbortController().signal, async () => {
     reads += 1;
     return Response.json({ reads }, { status: 503 });
   });
@@ -77,7 +106,7 @@ test("persistent failures stop after three retries and return the last response"
 test("changing filters or weeks aborts the pending retry", async () => {
   const controller = new AbortController();
   let reads = 0;
-  const pending = readCalendarUpdate(url, controller.signal, async () => {
+  const pending = readProjectUpdate(url, controller.signal, async () => {
     reads += 1;
     return new Response(null, { status: 500 });
   });

@@ -11,7 +11,7 @@ import {
 } from "@/lib/toronto-time";
 import SignInLink from "@/components/auth/SignInLink";
 import { AvailabilitySaveEvents, availabilitySaveAction, parseCalendarChange } from "@/lib/calendar-events";
-import { isRetryableCalendarStatus, readCalendarUpdate } from "@/lib/calendar-read";
+import { isRetryableProjectStatus, readProjectUpdate } from "@/lib/project-read";
 import { recoverCandidateInvitees, type CandidateErrorResponse } from "@/lib/candidate-view";
 import { ProjectAccessError, throwIfProjectAccessLost, type AccessIssue } from "@/lib/project-access";
 import CalendarTimeline from "./calendar-timeline";
@@ -557,7 +557,7 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
     const sequence = ++calendarReads.current.started;
     const isCurrentView = () => !signal.aborted && activeViewKeyRef.current === activeViewKey;
     try {
-      const result = await readCalendarUpdate<CalendarResponse>(calendarWeekPath, signal);
+      const result = await readProjectUpdate<CalendarResponse>(calendarWeekPath, signal);
       if (!isCurrentView()) return false;
       if (result.status === 401 || result.status === 403) {
         showAccessIssue(result.status === 401 ? "unauthorized" : "forbidden");
@@ -643,7 +643,7 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
       setCandidateState("error");
       setCandidateMessage(message);
     };
-    readCalendarUpdate<CandidatesResponse>(`${calendarPath}/candidates?${candidateQuery}`, controller.signal).then((result) => {
+    readProjectUpdate<CandidatesResponse>(`${calendarPath}/candidates?${candidateQuery}`, controller.signal).then((result) => {
       if (controller.signal.aborted) return null;
       // This read has no origin check, so 403 always means the membership is gone.
       if (result.status === 401) throw new CalendarAccessError("unauthorized");
@@ -660,7 +660,7 @@ function AvailabilityEditor({ projectId, visible }: { projectId: string; visible
         return null;
       }
       const message = responseMessage(result.status, payload?.error ?? "Could not load suggested times.");
-      if (isRetryableCalendarStatus(result.status)) throw new Error(message);
+      if (isRetryableProjectStatus(result.status)) throw new Error(message);
       showCandidateError(message);
       return null;
     }).then((payload) => {

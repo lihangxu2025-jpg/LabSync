@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import SignInLink from "@/components/auth/SignInLink";
 import { Card, CardContent } from "@/components/ui/card";
 import { affectsCandidates, parseCalendarChange } from "@/lib/calendar-events";
-import { isRetryableCalendarStatus, readCalendarUpdate } from "@/lib/calendar-read";
+import { isRetryableProjectStatus, readProjectUpdate } from "@/lib/project-read";
 import {
   currentCandidateView,
   keepsCandidateSubscription,
@@ -66,7 +66,7 @@ class RequestError extends Error {
  * Fetch one same-origin API route with the session cookie and turn HTTP failures into RequestError.
  */
 async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
-  const result = await readCalendarUpdate<T>(url, signal);
+  const result = await readProjectUpdate<T>(url, signal);
   if (!result.ok) {
     const body = result.payload as CandidateErrorResponse | null;
     throw new RequestError(result.status, typeof body?.error === "string" ? body.error : `Request failed (${result.status}).`, body);
@@ -162,7 +162,7 @@ export default function CandidateResults({ projectId, defaultWeekStart }: {
         setSelection((current) => current === selection ? { mode: "custom", ids: recovery.ids } : current);
         return;
       }
-      finish({ kind: isRetryableCalendarStatus(error.status) ? "failure" : "rejected", message: error.message });
+      finish({ kind: isRetryableProjectStatus(error.status) ? "failure" : "rejected", message: error.message });
     });
     // Abort the previous request whenever a filter changes or the page unmounts.
     return () => controller.abort();
