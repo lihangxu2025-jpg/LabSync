@@ -8,7 +8,6 @@ import { computeOverlapSegments } from "../dist/calendar/overlap.js";
 import { parseCalendarWeek } from "../dist/calendar/time.js";
 
 // Use minute offsets from 10:00 Toronto (15:00 UTC in November) so shared boundaries are easy to compare.
-// 以多伦多 10:00（十一月为 UTC 15:00）为基准的分钟偏移表示时间，方便核对相接的端点。
 const time = (minutes) => new Date(Date.UTC(2026, 10, 24, 15, minutes));
 const interval = (userId, start, end) => ({ userId, startsAt: time(start), endsAt: time(end) });
 const rank = (intervals, inviteeIds, durationMinutes, rangeStart = 0, rangeEnd = 180) => rankMeetingCandidates({
@@ -62,8 +61,6 @@ test("Toronto grid displays real half-hours and refuses drags over clock-change 
  * Independent reference that never builds segments or merges intervals: a member can attend when every
  * half-hour cell of the meeting lies inside one of that member's own raw intervals. Ranking repeats the
  * documented rule. Production code shares nothing with this, so both cannot be wrong in the same way.
- * 独立的参考实现，不生成片段也不合并区间：会议的每个半小时格都落在该成员自己的某段原始区间内，
- * 该成员才算能参加。排序按文档规则重写。它与生产代码没有共用逻辑，避免两边以同样方式出错却仍然通过。
  */
 function referenceAttendance(intervals, inviteeIds, startsAt, endsAt) {
   const covers = (userId) => {
@@ -92,12 +89,10 @@ const summary = (candidates) => candidates.map(({ startsAt, availableUserIds, fu
   [(startsAt.getTime() - time(0).getTime()) / 60000, availableUserIds.join(""), fullAttendance]);
 
 // A, B, and C are free 10:00–11:00, 10:30–11:30, and 11:00–12:00.
-// A、B、C 分别在 10:00–11:00、10:30–11:30、11:00–12:00 有空。
 const staggered = [interval("A", 0, 60), interval("B", 30, 90), interval("C", 60, 120)];
 
 test("counts a member only when they cover the full meeting duration", () => {
   // At 10:30, A and C each cover half of the hour, so only B can attend throughout.
-  // 10:30 开始时 A、C 各覆盖半小时，只有 B 能全程参加。
   const atHalfPast = rank(staggered, ["A", "B", "C"], 60).find(({ startsAt }) => startsAt.getTime() === time(30).getTime());
   assert.deepEqual(atHalfPast.availableUserIds, ["B"]);
   assert.deepEqual(atHalfPast.unavailableUserIds, ["A", "C"]);
@@ -117,7 +112,6 @@ test("reports no full-attendance option and omits starts where nobody can attend
   const hour = rank(staggered, ["A", "B", "C"], 60);
   assert.ok(hour.length > 0 && hour.every(({ fullAttendance }) => !fullAttendance));
   // Each member is free for exactly one hour, so nobody can cover 90 minutes.
-  // 每人只连续空闲一小时，没有人能覆盖 90 分钟，因此结果为空。
   assert.deepEqual(rank(staggered, ["A", "B", "C"], 90), []);
 });
 
@@ -125,7 +119,6 @@ test("joins back-to-back intervals of one member and ignores members who were no
   const intervals = [interval("A", 0, 30), interval("A", 30, 60), interval("B", 0, 60)];
   assert.deepEqual(summary(rank(intervals, ["A"], 60, 0, 60)), [[0, "A", true]]);
   // Duplicate invitee IDs count once and stay sorted.
-  // 重复的受邀成员 ID 只计一次，并按顺序返回。
   assert.deepEqual(evaluateAttendance(intervals, ["B", "A", "B", "Z"], time(0), time(60)), {
     availableUserIds: ["A", "B"], unavailableUserIds: ["Z"],
   });
@@ -137,7 +130,6 @@ test("never starts a meeting that would run past the end of the range", () => {
 });
 
 // Toronto falls back on Sunday 2026-11-01, so 01:00–02:00 local occurs twice and the week is 169 hours long.
-// 多伦多在 2026-11-01（周日）回拨时钟，当地 01:00–02:00 出现两次，这一周共 169 小时。
 test("handles the daylight saving week in absolute time", () => {
   const week = parseCalendarWeek("2026-10-26");
   assert.equal((week.endsAt - week.startsAt) / 3600000, 169);
@@ -149,7 +141,6 @@ test("handles the daylight saving week in absolute time", () => {
   assert.equal(all.length, 169 * 2);
 
   // A is free 00:00–03:00 local (04:00Z–08:00Z, four real hours). B is free during the repeated 01:30 EST.
-  // A 在当地 00:00–03:00 有空（04:00Z–08:00Z，实际四小时）。B 在第二次出现的 01:30（EST）有空。
   const intervals = [
     { userId: "A", startsAt: new Date("2026-11-01T04:00:00Z"), endsAt: new Date("2026-11-01T08:00:00Z") },
     { userId: "B", startsAt: new Date("2026-11-01T06:30:00Z"), endsAt: new Date("2026-11-01T07:30:00Z") },
@@ -164,7 +155,6 @@ test("handles the daylight saving week in absolute time", () => {
   assert.equal(ranked.filter(({ availableUserIds }) => availableUserIds.includes("A")).length, 7);
 
   // The overlap sweep also works in absolute time across the repeated hour.
-  // 重叠计算在重复的那一小时同样按绝对时间处理。
   assert.deepEqual(computeOverlapSegments(intervals).map(({ startsAt, endsAt, availableUserIds }) =>
     [startsAt.toISOString(), endsAt.toISOString(), availableUserIds.join("")]), [
     ["2026-11-01T04:00:00.000Z", "2026-11-01T06:30:00.000Z", "A"],
@@ -175,25 +165,21 @@ test("handles the daylight saving week in absolute time", () => {
 
 test("keeps only invitees present in every segment the meeting crosses", () => {
   // 10:00–10:30 has A and B, 10:30–11:00 has B and C. Only B is free for the hour at 10:00.
-  // 10:00–10:30 是 A、B，10:30–11:00 是 B、C。10:00 开始的一小时只有 B 全程有空。
   const handOff = [interval("A", 0, 30), interval("B", 0, 60), interval("C", 30, 60)];
   assert.deepEqual(attend(handOff, ["A", "B", "C"], 0, 60), { availableUserIds: ["B"], unavailableUserIds: ["A", "C"] });
 
   // A meeting can start inside one segment and end inside another.
-  // 会议可以从一段中间开始，在另一段中间结束。
   const nested = [interval("A", 0, 120), interval("B", 30, 120), interval("C", 60, 90)];
   assert.deepEqual(attend(nested, ["A", "B", "C"], 45, 105), { availableUserIds: ["A", "B"], unavailableUserIds: ["C"] });
   assert.deepEqual(attend(nested, ["A", "B", "C"], 60, 90), { availableUserIds: ["A", "B", "C"], unavailableUserIds: [] });
 
   // Segments that end at startsAt or start at endsAt share no time and do not remove anyone.
-  // 恰好结束于开始时刻或开始于结束时刻的片段与会议没有共同时间，不会剔除任何人。
   const touching = [interval("A", 0, 30), interval("B", 30, 60), interval("C", 60, 90), interval("B", 60, 90)];
   assert.deepEqual(attend(touching, ["A", "B", "C"], 30, 60), { availableUserIds: ["B"], unavailableUserIds: ["A", "C"] });
 });
 
 test("treats a gap at the start, middle, or end as unavailable for everyone", () => {
   // A is free at both ends of 10:00–11:30 but nobody is free 10:30–11:00, so nobody can attend 90 minutes.
-  // A 在 10:00–11:30 的两端有空，但 10:30–11:00 无人有空，90 分钟会议无人能全程参加。
   const split = [interval("A", 0, 30), interval("A", 60, 90)];
   assert.deepEqual(attend(split, ["A"], 0, 90), { availableUserIds: [], unavailableUserIds: ["A"] });
   assert.deepEqual(rank(split, ["A"], 90, 0, 90), []);
@@ -215,7 +201,6 @@ test("evaluates only the requested invitees and keeps unknown invitees unavailab
 });
 
 // Toronto springs forward on Sunday 2026-03-08: 02:00–03:00 local does not exist and the week is 167 hours.
-// 多伦多在 2026-03-08（周日）拨快时钟，当地 02:00–03:00 不存在，这一周共 167 小时。
 test("handles the spring-forward week and a meeting that ends exactly at the week boundary", () => {
   const week = parseCalendarWeek("2026-03-02");
   assert.equal((week.endsAt - week.startsAt) / 3600000, 167);
@@ -225,11 +210,9 @@ test("handles the spring-forward week and a meeting that ends exactly at the wee
   });
   assert.equal(ranked(30).length, 167 * 2);
   // The last 60-minute candidate ends exactly at next Monday 00:00 local.
-  // 最后一个 60 分钟候选恰好在下周一当地零点结束。
   assert.equal(ranked(60).at(-1).endsAt.toISOString(), week.endsAt.toISOString());
 
   // A is free 01:00–04:00 local on the change day (06:00Z–08:00Z, two real hours); B 03:00–04:00 EDT.
-  // A 在切换当天当地 01:00–04:00 有空（06:00Z–08:00Z，实际两小时），B 在 03:00–04:00（EDT）有空。
   const intervals = [
     { userId: "A", startsAt: new Date("2026-03-08T06:00:00Z"), endsAt: new Date("2026-03-08T08:00:00Z") },
     { userId: "B", startsAt: new Date("2026-03-08T07:00:00Z"), endsAt: new Date("2026-03-08T08:00:00Z") },
@@ -247,11 +230,8 @@ test("handles the spring-forward week and a meeting that ends exactly at the wee
 // The frontend previews a meeting by intersecting the members of every half-hour cell it covers and
 // subtracting them from the roster. This test restates that rule from the calendar plan because the
 // frontend has not been written yet; it does not import frontend code.
-// 前端预览会议时，对会议覆盖的每个半小时格取有空成员的交集，再用组员名单减去这些人得到来不了的成员。
-// 前端代码尚未实现，本测试按周历规划重写了这条规则，并未调用实际前端代码。
 test("matches the frontend preview rule on generated multi-member schedules", () => {
   // mulberry32 keeps every step within 32-bit integers, so the sequence is exact and repeatable.
-  // mulberry32 每一步都在 32 位整数内运算，序列精确且可重复。
   let seed = 20261119;
   const random = (n) => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -265,7 +245,6 @@ test("matches the frontend preview rule on generated multi-member schedules", ()
   for (let round = 0; round < 200; round++) {
     // Each member gets a chain of one to three intervals. The step between intervals is zero
     // (back-to-back) or one to two cells (a gap), and lengths are one to four cells.
-    // 每位成员生成一到三段相连的区间。相邻两段之间间隔零格（首尾相接）或一到两格（断档），每段长一到四格。
     const intervals = [];
     for (const userId of roster) {
       let cell = random(6);
@@ -280,9 +259,7 @@ test("matches the frontend preview rule on generated multi-member schedules", ()
       startsAt <= time(cell * 30) && endsAt >= time(cell * 30 + 30))?.availableUserIds ?? [];
 
     // Check every meeting of one to four cells that starts in the first 24 cells.
-    // 检查前 24 格内起始、长度为一到四格的每一场会议。
     // Ranking over the same schedule must match the raw-interval reference for every duration.
-    // 同一组空闲下，各时长的排序结果都须与原始区间参考实现一致。
     for (const minutes of [30, 60, 90, 120]) {
       assert.deepEqual(rank(intervals, roster, minutes, 0, 14 * 30), referenceRank(intervals, roster, minutes, time(0), time(14 * 30)));
     }
@@ -299,11 +276,9 @@ test("matches the frontend preview rule on generated multi-member schedules", ()
           availableUserIds: available, unavailableUserIds: roster.filter((id) => !available.includes(id)),
         });
         // The preview rule above also reads overlapSegments, as production now does. Check the raw intervals too.
-        // 上面的预览规则同样读取 overlapSegments，与现在的生产逻辑相同，因此再用原始区间独立核对。
         assert.deepEqual(evaluated, referenceAttendance(intervals, roster, meetingStart, meetingEnd));
 
         // Record which situations this meeting exercised.
-        // 记录这场会议覆盖到的情形。
         const own = (id) => intervals.filter(({ userId }) => userId === id);
         if (available.length >= 2) seen.multiMember++;
         if (available.length === roster.length) seen.fullRoster++;
@@ -321,8 +296,6 @@ test("matches the frontend preview rule on generated multi-member schedules", ()
 
   // 19,200 meetings are checked. The fixed seed currently yields 2,241 / 99 / 982 / 996 of these situations.
   // The minimums sit near half of that, so a generator that stops producing them fails the test.
-  // 共检查 19,200 场会议。当前固定种子下四种情形分别出现 2,241 / 99 / 982 / 996 次。
-  // 下限约为实际次数的一半，生成器若不再产生这些情形，测试就会失败。
   const minimums = { multiMember: 1000, fullRoster: 50, joinedBackToBack: 500, brokenByGap: 500 };
   for (const [situation, minimum] of Object.entries(minimums)) {
     assert.ok(seen[situation] >= minimum, `${situation} occurred ${seen[situation]} times, expected at least ${minimum}`);

@@ -8,7 +8,6 @@ import { CalendarInputError, parseAvailability, parseCalendarWeek, parseTimeInte
 
 /**
  * Accept cookie-authenticated writes from the configured frontend origin.
- * 仅允许配置的前端源地址发起使用会话 Cookie 的写请求。
  */
 const requireCalendarOrigin: ProjectHandler = (request, response, next) => {
   if (request.get("Origin") !== new URL(authBaseURL).origin) {
@@ -20,7 +19,6 @@ const requireCalendarOrigin: ProjectHandler = (request, response, next) => {
 
 /**
  * Validate and replace availability for the project member identified by the server.
- * 校验并替换由服务端确认身份的项目成员的空闲区间。
  */
 const putAvailability: ProjectHandler = async (request, response) => {
   const { week, intervals } = parseAvailability(request.body);
@@ -32,7 +30,6 @@ const putAvailability: ProjectHandler = async (request, response) => {
   }
   response.json(saved);
   // The transaction has committed; failed or rolled-back saves throw before this line and send nothing.
-  // 事务已提交；失败或回滚的保存会在此之前抛出异常，不发送通知。
   const clientId = parseCalendarEventId(request.get("X-Calendar-Client-Id"));
   const saveId = parseCalendarEventId(request.get("X-Calendar-Save-Id"));
   publishAvailabilityChange(projectId, saved.weekStart, clientId ? { userId, clientId, saveId } : undefined);
@@ -40,7 +37,6 @@ const putAvailability: ProjectHandler = async (request, response) => {
 
 /**
  * Save a proposed meeting for the authorized project and submitter.
- * 为已授权的项目及提交者保存拟议会议。
  */
 const postMeeting: ProjectHandler = async (request, response) => {
   const interval = parseTimeInterval(request.body);
@@ -56,7 +52,6 @@ const postMeeting: ProjectHandler = async (request, response) => {
 
 /**
  * Cancel a proposed meeting owned by the authorized project member.
- * 取消当前已授权项目成员提出的会议。
  */
 const deleteMeeting: ProjectHandler<{ meetingId: string }> = async (request, response) => {
   const { projectId, userId } = response.locals.projectAccess;
@@ -75,7 +70,6 @@ const deleteMeeting: ProjectHandler<{ meetingId: string }> = async (request, res
 
 /**
  * Return the requested week's roster, availability, and overlapping meeting slots.
- * 返回所请求周次的成员、空闲区间和与该周相交的拟议会议。
  */
 const getCalendar: ProjectHandler = async (request, response) => {
   const week = parseCalendarWeek((request.query as { weekStart?: unknown }).weekStart);
@@ -90,7 +84,6 @@ const getCalendar: ProjectHandler = async (request, response) => {
 
 /**
  * Return ranked meeting start times for the requested week, duration, and invitees.
- * 按所请求的周次、时长和受邀成员返回排序后的会议候选时间。
  */
 const getCandidates: ProjectHandler = async (request, response) => {
   const query = request.query as Record<string, unknown>;
@@ -115,7 +108,6 @@ const getCandidates: ProjectHandler = async (request, response) => {
 
 /**
  * Return JSON errors and keep database details in the server log.
- * 返回 JSON 错误，并将数据库错误详情留在服务端日志。
  */
 const handleCalendarError: ErrorRequestHandler = (error, _request, response, next) => {
   if (response.headersSent) {
@@ -127,7 +119,6 @@ const handleCalendarError: ErrorRequestHandler = (error, _request, response, nex
     return;
   }
   // Use safe messages for errors raised while Express reads the JSON body.
-  // Express 读取 JSON 请求体失败时，返回对应的简洁错误消息。
   switch (error.status) {
     case 400:
       response.status(400).json({ error: "Invalid JSON request body." });

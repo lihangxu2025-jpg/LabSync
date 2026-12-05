@@ -4,11 +4,9 @@ import { test } from "node:test";
 import { ProjectAccessError, projectAccessIssue, recheckProjectAccess, throwIfProjectAccessLost } from "../src/lib/project-access.ts";
 
 // The backend's membership error. The last test checks that the frontend module and the backend use this text.
-// 后端的成员资格错误原文。最后一项测试确认前端模块和后端使用的是同一段文字。
 const MEMBERSHIP_REQUIRED_ERROR = "Project membership is required.";
 
 // The helper runs in the browser, where same-origin API responses carry the page's origin.
-// 该函数在浏览器中运行，同源接口响应的地址带有页面的源地址。
 Object.defineProperty(globalThis, "window", { value: { location: { origin: "http://localhost:3000" } }, configurable: true });
 
 const PROJECT = "project 1";
@@ -121,7 +119,6 @@ test("throwIfProjectAccessLost throws only for lost access", async () => {
 });
 
 // Review 4712654660: a write that explicitly denies membership must not depend on the /members check.
-// Review 4712654660：明确拒绝成员资格的写请求不能依赖 /members 复核。
 
 const calendarWrites = [
   `${api}/calendar/availability`,
@@ -192,7 +189,6 @@ test("an ambiguous 403 still uses the /members check, and a failing check keeps 
 
 test("the membership error text matches what the backend sends and what the frontend compares", () => {
   // If either side's wording changes, explicit membership 403s would silently fall back to the /members check.
-  // 若任一侧文案改变，明确的成员资格 403 会悄悄退回 /members 复核。
   for (const file of ["../../backend/src/project-access.ts", "../../backend/src/calendar/routes.ts"]) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     assert.ok(source.includes(`error: "${MEMBERSHIP_REQUIRED_ERROR}"`), file);

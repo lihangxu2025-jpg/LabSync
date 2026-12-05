@@ -9,7 +9,6 @@ type AppSection = "calendar" | "resources";
 
 /**
  * Initials for the avatar: first letters of the first two words, or the first two characters.
- * 头像中显示的缩写：取前两个单词的首字母，只有一个单词时取前两个字符。
  */
 function initialsOf(name: string) {
   const words = name.trim().split(/\s+/).filter(Boolean);
@@ -21,8 +20,6 @@ function initialsOf(name: string) {
 /**
  * Shared top bar for project pages: logo (back to home), project name, section tabs, and the signed-in user.
  * It only reads data; access errors are still reported by each page.
- * 项目页面共用的顶栏：logo（返回首页）、项目名称、分区标签和当前登录用户。
- * 顶栏只读取数据，访问错误仍由各页面自行提示。
  */
 export default function AppHeader({ projectId }: { projectId: string }) {
   const active = useSelectedLayoutSegment();
@@ -40,7 +37,6 @@ export default function AppHeader({ projectId }: { projectId: string }) {
       })
       .catch(() => {});
     // The API has no project-by-ID read yet, so the name is shown only for the seeded demo project.
-    // 接口暂无按 ID 读取项目的方法，因此只为 seed 示例项目显示名称。
     fetch("/api/demo/project", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) return;

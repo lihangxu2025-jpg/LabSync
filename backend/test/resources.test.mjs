@@ -21,7 +21,6 @@ const initialMigration = "20261110000000_create_project";
 
 /**
  * Release test resources in reverse order, even when one cleanup fails.
- * 按创建顺序的逆序释放测试资源，单项清理失败时继续清理其余资源。
  */
 function cleanupAfter(t) {
   const tasks = [];
@@ -41,7 +40,6 @@ function cleanupAfter(t) {
 
 /**
  * Run a Prisma command with the database URL for the current test case.
- * 使用当前用例的数据库地址运行 Prisma 命令。
  */
 async function prismaCommand(databaseUrl, ...args) {
   return runFile(process.execPath, [prismaCli, ...args], {
@@ -53,7 +51,6 @@ async function prismaCommand(databaseUrl, ...args) {
 
 /**
  * Create a uniquely named database and register cleanup after it is created.
- * 创建名称唯一的测试数据库，并在创建成功后注册清理操作。
  */
 async function createDatabase(onCleanup, admin, maintenanceUrl, purpose) {
   const name = `labsync_test_${purpose}_${randomBytes(8).toString("hex")}`;
@@ -67,7 +64,6 @@ async function createDatabase(onCleanup, admin, maintenanceUrl, purpose) {
 
 /**
  * Close the HTTP listener and any keep-alive connections opened by fetch.
- * 关闭 HTTP 监听及 fetch 打开的持久连接。
  */
 function closeServer(server) {
   return new Promise((done, reject) => {
@@ -78,11 +74,9 @@ function closeServer(server) {
 
 /**
  * Run the real Express entry point and the project's Next.js rewrites on ephemeral ports.
- * 在临时端口运行实际的 Express 入口和项目的 Next.js 路径转发。
  */
 async function startWebStack(onCleanup, databaseUrl) {
   // Use a separate Next.js directory to isolate its development output.
-  // 使用独立的 Next.js 目录隔离开发产物。
   await mkdir(cacheDir, { recursive: true });
   const resolvedCache = await realpath(cacheDir);
   const nextDir = await mkdtemp(join(resolvedCache, "foundation-next-"));
@@ -98,13 +92,11 @@ async function startWebStack(onCleanup, databaseUrl) {
   }
 
   // Reserve the frontend origin before loading Better Auth from the backend entry point.
-  // 先取得前端监听地址，再从后端入口加载 Better Auth。
   const frontend = fork(new URL("./support/next-server.mjs", import.meta.url), [nextDir], {
     env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1" },
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
   // Wait for Next.js to stop before removing its directory and development cache.
-  // 等待 Next.js 进程退出后，再删除其工作目录和开发缓存。
   onCleanup(async () => {
     if (frontend.exitCode !== null || frontend.signalCode !== null) return;
     const exited = once(frontend, "exit");
@@ -142,7 +134,6 @@ async function startWebStack(onCleanup, databaseUrl) {
 
 /**
  * Register or sign in through Next.js and return the session cookie for subsequent requests.
- * 通过 Next.js 注册或登录，并返回后续请求使用的会话 Cookie。
  */
 async function authenticate(origin, operation, body) {
   const response = await fetch(`${origin}/api/auth/${operation}/email`, {
@@ -161,7 +152,6 @@ async function authenticate(origin, operation, body) {
 
 /**
  * Assert authorization status and the exact public shape of a successful member list.
- * 验证鉴权状态，以及成员列表成功返回时的完整公开字段。
  */
 async function assertMembers(origin, projectId, cookie, status, expectedMembers) {
   const response = await fetch(`${origin}/api/projects/${projectId}/members`, {
@@ -1300,6 +1290,127 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         });
 
         assert.equal(response.status, 400);
+      });
+
+      const deleteExperiment = (cookie, experimentId, projectId = projectA) =>
+        fetch(`${origin}/api/projects/${projectId}/experiments/${encodeURIComponent(experimentId)}`, {
+          method: "DELETE",
+          headers: cookie ? { cookie } : {},
+          signal: AbortSignal.timeout(10_000),
+        });
+      const insertExperiment = (id) =>
+        db.query(
+          `INSERT INTO "Experiment" (id, "projectId", name) VALUES ($1, $2, $1)`,
+          [id, projectA],
+        );
+      const experimentExists = async (id) =>
+        (await db.query('SELECT 1 FROM "Experiment" WHERE id = $1', [id])).rows.length === 1;
+      const expireUpload = (id) => db.query(
+        'UPDATE "Resource" SET "createdAt" = $2 WHERE id = $1',
+        [id, new Date(Date.now() - 25 * 60 * 60 * 1000)],
+      );
+
+      await suite.test("deleting an experiment requires login and membership", async () => {
+        await insertExperiment("experiment-delete-auth");
+        assert.equal((await deleteExperiment(undefined, "experiment-delete-auth")).status, 401);
+        assert.equal((await deleteExperiment(outsider.cookie, "experiment-delete-auth")).status, 403);
+        assert.equal(await experimentExists("experiment-delete-auth"), true);
+        await db.query('DELETE FROM "Experiment" WHERE id = $1', ["experiment-delete-auth"]);
+      });
+
+      await suite.test("deletes an empty experiment", async () => {
+        await insertExperiment("experiment-delete-empty");
+        const response = await deleteExperiment(member.cookie, "experiment-delete-empty");
+        assert.equal(response.status, 204);
+        assert.equal(await experimentExists("experiment-delete-empty"), false);
+
+        const list = await getExperiments(member.cookie);
+        assert.equal(
+          (await list.json()).experiments.some(({ id }) => id === "experiment-delete-empty"),
+          false,
+        );
+        // Deleting it again reports that it is gone.
+        assert.equal((await deleteExperiment(member.cookie, "experiment-delete-empty")).status, 404);
+      });
+
+      await suite.test("does not delete another project's experiment", async () => {
+        const response = await deleteExperiment(member.cookie, "experiment-b");
+        assert.equal(response.status, 404);
+        assert.equal(await experimentExists("experiment-b"), true);
+      });
+
+      await suite.test("refuses to delete an experiment that still has files", async () => {
+        for (const status of ["AVAILABLE", "PENDING"]) {
+          const experimentId = `experiment-delete-${status.toLowerCase()}`;
+          const resourceId = `resource-delete-${status.toLowerCase()}`;
+          await insertExperiment(experimentId);
+          await insertResource(resourceId, projectA, experimentId, "Keeps experiment", "DATA", status, null);
+
+          const response = await deleteExperiment(member.cookie, experimentId);
+          assert.equal(response.status, 409, status);
+          assert.match((await response.json()).error, /files/);
+          assert.equal(await experimentExists(experimentId), true, status);
+          const { rows } = await db.query('SELECT "experimentId" FROM "Resource" WHERE id = $1', [resourceId]);
+          assert.equal(rows[0].experimentId, experimentId, status);
+
+          await db.query('DELETE FROM "Resource" WHERE id = $1', [resourceId]);
+          await db.query('DELETE FROM "Experiment" WHERE id = $1', [experimentId]);
+        }
+      });
+
+      await suite.test("deleted files left as DELETING records do not block deletion", async () => {
+        await insertExperiment("experiment-delete-tombstone");
+        await insertResource("resource-delete-tombstone", projectA, "experiment-delete-tombstone", "Deleted file", "DATA", "DELETING", null);
+
+        const response = await deleteExperiment(member.cookie, "experiment-delete-tombstone");
+        assert.equal(response.status, 204);
+        assert.equal(await experimentExists("experiment-delete-tombstone"), false);
+        // The tombstone stays for storage reconciliation, detached from the deleted experiment.
+        const { rows } = await db.query('SELECT status, "experimentId" FROM "Resource" WHERE id = $1', ["resource-delete-tombstone"]);
+        assert.deepEqual(rows[0], { status: "DELETING", experimentId: null });
+
+        await db.query('DELETE FROM "Resource" WHERE id = $1', ["resource-delete-tombstone"]);
+      });
+
+      await suite.test("deletes an experiment with an abandoned upload and keeps a cleanup record", async () => {
+        const experimentId = "experiment-delete-expired";
+        const resourceId = "resource-delete-expired";
+        const storageOrigin = "http://127.0.0.1:19090";
+        const storageEnv = {
+          S3_REGION: "us-east-1", S3_ENDPOINT: storageOrigin, S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+        };
+        const previous = Object.fromEntries(Object.keys(storageEnv).map((key) => [key, process.env[key]]));
+        await insertExperiment(experimentId);
+        await insertResource(resourceId, projectA, experimentId, "Abandoned upload", "DATA", "PENDING", null);
+        await expireUpload(resourceId);
+
+        try {
+          Object.assign(process.env, storageEnv);
+          const cleanup = nock(storageOrigin)
+            .delete(`/labsync-test/staging/${resourceId}`).query(true).reply(204)
+            .delete(`/labsync-test/${resourceId}`).query(true).reply(204);
+
+          assert.equal((await deleteExperiment(member.cookie, experimentId)).status, 204);
+          assert.equal(await experimentExists(experimentId), false);
+          assert.ok(cleanup.isDone());
+          const { rows } = await db.query(
+            'SELECT status, "experimentId", "objectKey" FROM "Resource" WHERE id = $1', [resourceId],
+          );
+          assert.deepEqual(rows[0], { status: "DELETING", experimentId: null, objectKey: resourceId });
+
+          const confirmation = await fetch(`${origin}/api/projects/${projectA}/resources/${resourceId}/complete`, {
+            method: "POST", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10_000),
+          });
+          assert.equal(confirmation.status, 409);
+        } finally {
+          nock.cleanAll();
+          for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+          }
+          await db.query('DELETE FROM "Resource" WHERE id = $1', [resourceId]);
+        }
       });
     });
 

@@ -5,8 +5,7 @@
 .week {
   --day-column: clamp(4rem, 8vw, 6rem);
   --day-height: clamp(2.875rem, 7svh, 3.5rem);
-  /* Keep every half-hour slot at least 22px wide; the wrapper scrolls sideways when the card is narrower.
-     每个半小时格至少 22px 宽；卡片更窄时由外层容器横向滚动。 */
+  /* Keep every half-hour slot at least 22px wide; the wrapper scrolls sideways when the card is narrower. */
   min-width: calc(var(--day-column) + var(--slots) * 22px);
   container-type: inline-size;
   user-select: none;
@@ -16,7 +15,7 @@
   .viewport {
     --axis-height: 1.75rem;
     --preferred-day-height: clamp(2.375rem, 6dvh, 3.5rem);
-    /* The viewport can shrink between the toolbar and the footer. 日历网格可在工具栏与底部操作之间收紧。 */
+    /* The viewport can shrink between the toolbar and the footer. */
     block-size: calc(var(--axis-height) + 1px + 7 * var(--preferred-day-height));
   }
 
@@ -41,7 +40,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Each label sits just right of its hour line. 每个刻度标签紧贴在对应整点线的右侧。 */
+/* Each label sits just right of its hour line. */
 .tick {
   position: absolute;
   top: 50%;
@@ -65,7 +64,7 @@
   min-width: 0;
   position: relative;
   border-inline-start: 1px solid #e2e8f0;
-  /* Hour lines over fainter half-hour lines. 整点线叠在较浅的半点线上。 */
+  /* Hour lines over fainter half-hour lines. */
   background-image:
     repeating-linear-gradient(to right, transparent 0 calc(200% / var(--slots) - 1px), #e2e8f0 calc(200% / var(--slots) - 1px) calc(200% / var(--slots))),
     repeating-linear-gradient(to right, transparent 0 calc(100% / var(--slots) - 1px), #f1f5f9 calc(100% / var(--slots) - 1px) calc(100% / var(--slots)));
@@ -92,8 +91,7 @@
   pointer-events: none;
 }
 
-/* Teammates' availability fills the whole row height, under your own blocks.
-   队友的空闲铺满整行高度，位于你自己的时段之下。 */
+/* Teammates' availability fills the whole row height, under your own blocks. */
 .coverageBlock {
   z-index: 0;
   display: grid;

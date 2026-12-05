@@ -8,8 +8,6 @@ import { cn } from "@/lib/utils";
 /**
  * Link to /login that returns to the current page, keeping its query string (weekStart, filters).
  * Next.js keeps useSearchParams in sync with history.replaceState, so a week changed in place is kept too.
- * 指向 /login 的链接，登录后回到当前页面并保留查询参数（weekStart、筛选条件）。
- * Next.js 会把 history.replaceState 同步到 useSearchParams，因此页面内切换的周次也会保留。
  */
 export default function SignInLink({ className }: { className?: string }) {
   const pathname = usePathname();
