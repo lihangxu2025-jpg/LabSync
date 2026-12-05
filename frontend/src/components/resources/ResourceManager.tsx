@@ -1,7 +1,7 @@
 "use client";
 
 import { useSelectedLayoutSegment } from "next/navigation";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import SignInLink from "@/components/auth/SignInLink";
 import { readProjectUpdate } from "@/lib/project-read";
 import { cn } from "@/lib/utils";
@@ -115,7 +115,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
    * dropping experiments and files loaded under the old access.
    * Operation-level 403s, such as deleting another member's file, never reach this function.
    */
-  function showAccessIssue(issue: AccessIssue) {
+  const showAccessIssue = useCallback((issue: AccessIssue) => {
     deleteDialogRef.current?.close();
     setDeletion(null);
     loadedResourcePath.current = null;
@@ -125,7 +125,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     setUploadError("");
     setCreateError("");
     setAccessIssue(issue);
-  }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -134,6 +134,18 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     const refreshing = loadedResourcePath.current === resourcePath;
     const experimentReadRevision = experimentWriteRevision.current;
     const { signal } = controller;
+
+    const fetchList: typeof fetch = async (input, options) => {
+      const response = await fetch(input, options);
+      if (!signal.aborted && (response.status === 401 || response.status === 403)) {
+        // A protected list can deny access even when the other read fails or never finishes.
+        showAccessIssue(response.status === 401 ? "unauthorized" : "forbidden");
+        initialReadFinished.current = true;
+        setLoading(false);
+        controller.abort();
+      }
+      return response;
+    };
 
     async function loadData() {
       let needsUnfilteredRead = false;
@@ -144,22 +156,10 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
       try {
         const [experimentsResponse, resourcesResponse] = await Promise.all([
-          readProjectUpdate<{ experiments: Experiment[] }>(`${base}/experiments`, signal),
-          readProjectUpdate<{ resources: Resource[] }>(resourcePath, signal),
+          readProjectUpdate<{ experiments: Experiment[] }>(`${base}/experiments`, signal, fetchList),
+          readProjectUpdate<{ resources: Resource[] }>(resourcePath, signal, fetchList),
         ]);
 
-        const statuses = [experimentsResponse.status, resourcesResponse.status];
-        if (statuses.includes(401) || statuses.includes(403)) {
-          if (!controller.signal.aborted) {
-            // Drop data from an earlier session so it is not shown without access.
-            loadedResourcePath.current = null;
-            setExperiments([]);
-            setResources([]);
-            setDeletion(null);
-            setAccessIssue(statuses.includes(401) ? "unauthorized" : "forbidden");
-          }
-          return;
-        }
         if (!experimentsResponse.ok || !resourcesResponse.ok) {
           throw new Error("Failed to load project data.");
         }
@@ -203,7 +203,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
     void loadData();
     return () => controller.abort();
-  }, [projectId, selectedExperiment, listRefresh, visit]);
+  }, [projectId, selectedExperiment, listRefresh, visit, showAccessIssue]);
 
   useEffect(() => {
     if (!visible || accessIssue) return;
