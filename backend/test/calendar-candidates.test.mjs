@@ -124,6 +124,35 @@ test("joins back-to-back intervals of one member and ignores members who were no
   });
 });
 
+test("reuses segment member sets within each ranking and preserves order and attendance", () => {
+  const intervals = [
+    interval("A", 0, 180), interval("B", 30, 150),
+    interval("C", 0, 30), interval("C", 60, 90),
+    interval("D", 30, 60), interval("D", 120, 180),
+  ];
+  const inviteeIds = ["B", "A"];
+  const overlaps = computeOverlapSegments(intervals);
+  const memberReads = overlaps.map(() => 0);
+  // Count membership reads while using the same real overlap segments as the normal ranking path.
+  const segments = overlaps.map(({ availableUserIds, ...segment }, index) => ({
+    ...segment,
+    get availableUserIds() {
+      memberReads[index]++;
+      return availableUserIds;
+    },
+  }));
+  const input = { segments, inviteeIds, durationMinutes: 90, rangeStartsAt: time(0), rangeEndsAt: time(180) };
+  const expected = referenceRank(intervals, inviteeIds, 90, time(0), time(180));
+  assert.deepEqual(expected.map(({ startsAt }) => startsAt), [time(30), time(60), time(0), time(90)]);
+
+  assert.deepEqual(rankMeetingCandidates(input), expected);
+  assert.deepEqual(memberReads, overlaps.map(() => 1));
+
+  // A second ranking with the same input starts with a fresh cache.
+  assert.deepEqual(rankMeetingCandidates(input), expected);
+  assert.deepEqual(memberReads, overlaps.map(() => 2));
+});
+
 test("never starts a meeting that would run past the end of the range", () => {
   const candidates = rank([interval("A", 0, 180)], ["A"], 60, 0, 90);
   assert.deepEqual(summary(candidates), [[0, "A", true], [30, "A", true]]);
