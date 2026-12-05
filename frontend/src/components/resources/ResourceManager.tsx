@@ -88,12 +88,14 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
   const deletePending = deletion !== null && deletion.phase !== "ready";
   const projectPath = `/api/projects/${encodeURIComponent(projectId)}`;
   const resourcePath = `${projectPath}/resources${selectedExperiment ? `?experimentId=${encodeURIComponent(selectedExperiment)}` : ""}`;
+  // A previous list can stay cached while switching filters. Only show rows for the active request path.
   const currentResourceList = resourceList?.path === resourcePath ? resourceList : null;
   const resources = currentResourceList?.resources ?? [];
   const hasLoaded = experimentsLoaded && resourceList !== null;
-  const loading = !experimentsLoaded || currentResourceList === null;
   const resourceReadFailed = failedResourcePath === resourcePath;
-  const error = (experimentReadFailed && !experimentsLoaded) || (resourceReadFailed && !currentResourceList);
+  const loading = !experimentsLoaded || (!currentResourceList && !resourceReadFailed);
+  // After loading the page once, a failed filter read should keep open forms mounted and offer a retry.
+  const error = (experimentReadFailed && !experimentsLoaded) || (resourceReadFailed && resourceList === null);
   const refreshFailed = experimentReadFailed || resourceReadFailed;
 
   const refreshBothLists = useCallback(() => {
@@ -145,7 +147,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
   useEffect(() => {
     if (listAccess.current.signal.aborted) {
-      // A new visit can recheck access after the session or membership is restored.
+      // Start fresh before the list effects run on a new visit. Older reads still hold the aborted controller.
       listAccess.current = new AbortController();
       setAccessIssue(null);
     }
@@ -171,6 +173,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         const experimentIds = new Set(nextExperiments.map(({ id }) => id));
         setExperiments(nextExperiments);
         setExperimentsLoaded(true);
+        // Preserve the upload draft and clear its destination only if the experiment is gone.
         setUploadExperiment((current) => experimentIds.has(current) ? current : "");
         // Resetting a deleted selection starts a new unfiltered resource read.
         setSelectedExperiment((current) => experimentIds.has(current) ? current : "");
@@ -218,6 +221,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
     function connect() {
       stream = new EventSource(eventsPath);
+      // The stream has no replay, so every connection rereads both lists to recover missed changes.
       stream.addEventListener("open", refreshBothLists);
       stream.addEventListener("resources.changed", (event) => {
         try {
@@ -635,7 +639,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
             </p>
             <div className="mt-2 flex min-h-5 items-center justify-between gap-3 text-xs">
               <p className="flex shrink-0 gap-3 text-slate-500">
-                {!loading && (
+                {!loading && currentResourceList && (
                   <>
                     <span>{resources.length} {resources.length === 1 ? "file" : "files"}</span>
                     {totalBytes > 0 && <span>{formatBytes(totalBytes)}</span>}
@@ -659,7 +663,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
             className="max-h-[65dvh] min-h-0 overflow-auto overscroll-contain rounded-b-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 [@media(min-height:30rem)]:max-h-none">
             {loading ? (
               <p role="status" className="px-5 py-12 text-center text-sm text-slate-600">Loading resources...</p>
-            ) : resources.length === 0 ? (
+            ) : !currentResourceList ? null : resources.length === 0 ? (
               <div className="px-5 py-14 text-center">
                 <div aria-hidden="true" className="mx-auto mb-4 grid size-14 place-items-center rounded-2xl bg-blue-50 text-2xl text-blue-600">↑</div>
                 <h3 className="font-semibold">{selected ? "No files in this experiment yet" : "Share your first file"}</h3>

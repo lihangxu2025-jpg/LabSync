@@ -29,7 +29,7 @@ function publish(projectId: string, frame: string, source?: Parameters<Notify>[1
   }
 }
 
-/** Invalidate the resource view after a change to its experiments or visible files commits. */
+/** Identify the affected list after a write commits. Clients fetch its contents through the authorized read. */
 export function publishResourcesChange(projectId: string, change: "experiments" | "resources") {
   publish(projectId, resourcesChanged(change));
 }

@@ -54,7 +54,10 @@ export async function readProjectUpdate<T>(url: string, signal: AbortSignal, req
   return readProjectResponse<T>(await request(url, options));
 }
 
-/** Stop all reads sharing this access controller as soon as a protected list denies access. */
+/**
+ * Each list can cancel its own read through `signal`. If either list gets a 401 or 403, abort the shared
+ * controller at response headers so the view can clear immediately, even while the other request is pending.
+ */
 export function readProjectList<T>(url: string, signal: AbortSignal, access: AbortController,
                                   onAccessIssue: (issue: AccessIssue) => void, request = fetch): Promise<ProjectRead<T>> {
   const active = AbortSignal.any([signal, access.signal]);
