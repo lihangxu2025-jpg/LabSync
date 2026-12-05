@@ -55,18 +55,26 @@ export async function readProjectUpdate<T>(url: string, signal: AbortSignal, req
 }
 
 /**
- * Each list can cancel its own read through `signal`. If either list gets a 401 or 403, abort the shared
- * controller at response headers so the view can clear immediately, even while the other request is pending.
+ * Each list owns its request controller. The shared access controller can cancel both requests, including
+ * on browsers without AbortSignal.any. A 401 or 403 triggers that cancellation as soon as headers arrive.
  */
-export function readProjectList<T>(url: string, signal: AbortSignal, access: AbortController,
-                                  onAccessIssue: (issue: AccessIssue) => void, request = fetch): Promise<ProjectRead<T>> {
-  const active = AbortSignal.any([signal, access.signal]);
-  return readProjectUpdate<T>(url, active, async (input, options) => {
-    const response = await request(input, options);
-    if (!active.aborted && (response.status === 401 || response.status === 403)) {
-      access.abort();
-      onAccessIssue(response.status === 401 ? "unauthorized" : "forbidden");
-    }
-    return response;
-  });
+export async function readProjectList<T>(url: string, controller: AbortController, access: AbortController,
+                                        onAccessIssue: (issue: AccessIssue) => void, request = fetch): Promise<ProjectRead<T>> {
+  const { signal } = controller;
+  const abortForAccess = () => controller.abort(access.signal.reason);
+  if (access.signal.aborted) abortForAccess();
+  else access.signal.addEventListener("abort", abortForAccess, { once: true });
+
+  try {
+    return await readProjectUpdate<T>(url, signal, async (input, options) => {
+      const response = await request(input, options);
+      if (!signal.aborted && (response.status === 401 || response.status === 403)) {
+        access.abort();
+        onAccessIssue(response.status === 401 ? "unauthorized" : "forbidden");
+      }
+      return response;
+    });
+  } finally {
+    access.signal.removeEventListener("abort", abortForAccess);
+  }
 }

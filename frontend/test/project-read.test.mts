@@ -73,7 +73,7 @@ test("either list can report lost access and cancel the other pending list", asy
     const reported: string[] = [];
     const report = (value: string) => reported.push(value);
     let pendingSignal: AbortSignal | null | undefined;
-    const pendingRead = readProjectList(`${base}/${pending}`, new AbortController().signal, access, report,
+    const pendingRead = readProjectList(`${base}/${pending}`, new AbortController(), access, report,
       async (_input, options) => {
         pendingSignal = options?.signal;
         return new Promise<Response>((_resolve, reject) => {
@@ -82,7 +82,7 @@ test("either list can report lost access and cancel the other pending list", asy
       });
     const cancelled = assert.rejects(pendingRead, { name: "AbortError" });
 
-    const result = await readProjectList(`${base}/${denied}`, new AbortController().signal, access, report,
+    const result = await readProjectList(`${base}/${denied}`, new AbortController(), access, report,
       async () => Response.json({ error: "Access denied" }, { status }));
 
     assert.equal(result.status, status);
@@ -90,6 +90,40 @@ test("either list can report lost access and cancel the other pending list", asy
     assert.equal(pendingSignal?.aborted, true);
     await cancelled;
   }
+});
+
+test("list reads still work and cancel together when AbortSignal.any is unavailable", async (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+  if (descriptor) {
+    Reflect.deleteProperty(AbortSignal, "any");
+    t.after(() => { Object.defineProperty(AbortSignal, "any", descriptor); });
+  }
+  assert.equal(AbortSignal.any, undefined);
+
+  const base = "/api/projects/project";
+  const access = new AbortController();
+  const reported: string[] = [];
+  const report = (issue: string) => reported.push(issue);
+  const experiments = await readProjectList(`${base}/experiments`, new AbortController(), access, report,
+    async () => Response.json({ experiments: [] }));
+  assert.deepEqual(experiments, { ok: true, status: 200, payload: { experiments: [] } });
+
+  const resources = readProjectList(`${base}/resources`, new AbortController(), access, report,
+    async (_input, options) => {
+      const signal = options?.signal;
+      assert.ok(signal);
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    });
+  const cancelled = assert.rejects(resources, { name: "AbortError" });
+
+  const denied = await readProjectList(`${base}/experiments`, new AbortController(), access, report,
+    async () => Response.json({ error: "Access denied" }, { status: 403 }));
+  assert.equal(denied.status, 403);
+  assert.deepEqual(reported, ["forbidden"]);
+  assert.equal(access.signal.aborted, true);
+  await cancelled;
 });
 
 test("persistent failures stop after three retries and return the last response", async () => {

@@ -164,7 +164,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     async function loadExperiments() {
       try {
         const result = await readProjectList<{ experiments: Experiment[] }>(
-          `${projectPath}/experiments`, controller.signal, access, showAccessIssue,
+          `${projectPath}/experiments`, controller, access, showAccessIssue,
         );
         // A read started before a confirmed write may contain an older experiment list.
         if (!isCurrent() || writeRevision !== experimentWriteRevision.current) return;
@@ -196,7 +196,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     async function loadResources() {
       try {
         const result = await readProjectList<{ resources: Resource[] }>(
-          resourcePath, controller.signal, access, showAccessIssue,
+          resourcePath, controller, access, showAccessIssue,
         );
         if (!isCurrent()) return;
         if (!result.ok) throw new Error("Failed to load resources.");
