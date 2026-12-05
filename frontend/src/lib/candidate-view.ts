@@ -1,4 +1,5 @@
 import type { MemberStatus } from "./candidate-attendance";
+import type { readProjectUpdate } from "./project-read";
 
 /**
  * What the meeting results page shows after each candidates request, and whether it keeps listening for
@@ -23,6 +24,71 @@ export type CandidateOutcome<Results> =
   | { kind: "failure"; message: string };
 
 export type CandidateErrorResponse = { error?: string; code?: string; members?: MemberStatus[] };
+
+export type RosterMember = Pick<MemberStatus, "userId" | "name">;
+export type CandidateSelection = { mode: "all" } | { mode: "custom"; ids: string[] };
+
+export function candidateSelectionFromQuery(userIds: string | null): CandidateSelection {
+  if (userIds === null) return { mode: "all" };
+  return { mode: "custom", ids: [...new Set(userIds.split(",").filter(Boolean))].sort() };
+}
+
+type CandidateRequest = { kind: "roster" | "candidates"; path: string; key: string };
+
+export function candidateResultsRequest(projectId: string, weekStart: string, duration: number,
+                                        selection: CandidateSelection): CandidateRequest {
+  const base = `/api/projects/${encodeURIComponent(projectId)}`;
+  if (selection.mode === "custom" && selection.ids.length === 0) {
+    // The URL is project-scoped, but the week still triggers a new authorization check.
+    return { kind: "roster", path: `${base}/members`, key: `${weekStart}|roster` };
+  }
+
+  const query = new URLSearchParams({ weekStart, durationMinutes: String(duration) });
+  if (selection.mode === "custom") query.set("userIds", selection.ids.join(","));
+  return { kind: "candidates", path: `${base}/calendar/candidates?${query}`, key: query.toString() };
+}
+
+export type CandidatePageOutcome<Results> = CandidateOutcome<Results> | { kind: "roster"; members: RosterMember[] };
+type CandidatePageRead<Results> = CandidatePageOutcome<Results> | {
+  kind: "httpError";
+  status: number;
+  payload: CandidateErrorResponse | null;
+};
+
+function candidateReadError(status: number, payload: unknown) {
+  if (status === 401) return { kind: "unauthorized" } as const;
+  if (status === 403) return { kind: "forbidden" } as const;
+  return { kind: "httpError", status, payload: payload as CandidateErrorResponse | null } as const;
+}
+
+export async function readCandidatePage<Results>(request: Pick<CandidateRequest, "kind" | "path">,
+                                                  signal: AbortSignal,
+                                                  read: typeof readProjectUpdate): Promise<CandidatePageRead<Results>> {
+  if (request.kind === "roster") {
+    const result = await read<{ members: RosterMember[] }>(request.path, signal);
+    if (result.ok) return { kind: "roster", members: result.payload.members };
+    return candidateReadError(result.status, result.payload);
+  }
+
+  const result = await read<Results>(request.path, signal);
+  if (result.ok) return { kind: "success", results: result.payload };
+  return candidateReadError(result.status, result.payload);
+}
+
+export type CandidatePageState<Results> = { roster: RosterMember[] | null; view: CandidateView<Results> | null };
+
+export function nextCandidatePage<Results extends { members: RosterMember[] }>(
+  previous: CandidatePageState<Results>,
+  key: string,
+  outcome: CandidatePageOutcome<Results>,
+): CandidatePageState<Results> {
+  if (outcome.kind === "roster") return { roster: outcome.members, view: null };
+
+  const view = nextCandidateView(previous.view, key, outcome);
+  if (outcome.kind === "success") return { roster: outcome.results.members, view };
+  if (outcome.kind === "unauthorized" || outcome.kind === "forbidden") return { roster: null, view };
+  return { roster: previous.roster, view };
+}
 
 /** Use the current roster in an invalid-invitee response to keep the remaining selection. */
 export function recoverCandidateInvitees(status: number, payload: CandidateErrorResponse | null, ids: readonly string[]) {

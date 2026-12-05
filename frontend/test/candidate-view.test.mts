@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  candidateResultsRequest,
+  candidateSelectionFromQuery,
   currentCandidateView,
   keepsCandidateSubscription,
+  nextCandidatePage,
   nextCandidateView,
+  readCandidatePage,
   recoverCandidateInvitees,
   type CandidateOutcome,
+  type CandidatePageState,
   type CandidateView,
 } from "../src/lib/candidate-view.ts";
+import { readProjectUpdate } from "../src/lib/project-read.ts";
 
 type Results = { label: string };
 const oneOfTwo: Results = { label: "Tue, Dec 15 10:00 · 1 of 2 can attend" };
@@ -110,6 +116,76 @@ test("401 and 403 clear the results and stop listening, even after results were 
     assert.equal(page.shown(), kind);
     assert.equal(page.receivesEvents(), false, kind);
   }
+});
+
+const projectId = "calendar-project";
+const membersPath = `/api/projects/${projectId}/members`;
+const firstWeek = "2026-12-14";
+const members = [{ userId: "alice", name: "Alice" }];
+const rankedResults = { ...oneOfTwo, members: [{ ...members[0], hasSubmitted: true }] };
+type RankedResults = typeof rankedResults;
+
+for (const { scenario, status, expected } of [
+  { scenario: "the session expires", status: 401, expected: "unauthorized" },
+  { scenario: "project membership is revoked", status: 403, expected: "forbidden" },
+]) {
+  test(`changing weeks with no invitees rechecks access when ${scenario}`, async () => {
+    const requests: string[] = [];
+    let accessStatus = 200;
+    const read = <Payload>(url: string, signal: AbortSignal) => readProjectUpdate<Payload>(url, signal, async (input) => {
+      requests.push(String(input));
+      if (accessStatus !== 200) return Response.json({ error: "Access denied" }, { status: accessStatus });
+      return Response.json(input === membersPath ? { members } : rankedResults);
+    });
+    const signal = new AbortController().signal;
+    let page: CandidatePageState<RankedResults> = { roster: null, view: null };
+
+    const ranked = candidateResultsRequest(projectId, firstWeek, 60, { mode: "all" });
+    const ready = await readCandidatePage<RankedResults>(ranked, signal, read);
+    assert.equal(ready.kind, "success");
+    page = nextCandidatePage(page, ranked.key, ready);
+    assert.equal(page.view?.status, "ready");
+
+    const empty = { mode: "custom" as const, ids: [] };
+    const cleared = candidateResultsRequest(projectId, firstWeek, 60, empty);
+    const roster = await readCandidatePage<RankedResults>(cleared, signal, read);
+    assert.equal(roster.kind, "roster");
+    const beforeSwitch = nextCandidatePage(page, cleared.key, roster);
+    assert.deepEqual(beforeSwitch, { roster: members, view: null });
+
+    const nextWeek = candidateResultsRequest(projectId, "2026-12-21", 60, empty);
+    assert.notEqual(nextWeek.key, cleared.key);
+    accessStatus = status;
+    const denial = await readCandidatePage<RankedResults>(nextWeek, signal, read);
+    if (denial.kind !== "unauthorized" && denial.kind !== "forbidden") assert.fail("Expected access to be denied");
+    assert.equal(denial.kind, expected);
+    const afterDenial = { roster: null, view: { key: nextWeek.key, status: expected } };
+    assert.deepEqual(nextCandidatePage(beforeSwitch, nextWeek.key, denial), afterDenial);
+    assert.deepEqual(nextCandidatePage(page, nextWeek.key, denial), afterDenial);
+    assert.deepEqual(requests, [
+      `/api/projects/${projectId}/calendar/candidates?weekStart=${firstWeek}&durationMinutes=60`,
+      membersPath,
+      membersPath,
+    ]);
+  });
+}
+
+test("opening a results URL with userIds= loads only the member roster", async () => {
+  const query = new URLSearchParams(`weekStart=${firstWeek}&userIds=`);
+  const selection = candidateSelectionFromQuery(query.get("userIds"));
+  const request = candidateResultsRequest(projectId, firstWeek, 60, selection);
+  const requests: string[] = [];
+  const read = <Payload>(url: string, signal: AbortSignal) => readProjectUpdate<Payload>(url, signal, async (input) => {
+    requests.push(String(input));
+    return Response.json({ members });
+  });
+  const outcome = await readCandidatePage<RankedResults>(request, new AbortController().signal, read);
+  assert.equal(outcome.kind, "roster");
+  assert.deepEqual(nextCandidatePage<RankedResults>({ roster: null, view: null }, request.key, outcome), {
+    roster: members,
+    view: null,
+  });
+  assert.deepEqual(requests, [membersPath]);
 });
 
 test("results for earlier filters are never shown as results for new ones", () => {
