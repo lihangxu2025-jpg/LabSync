@@ -92,11 +92,11 @@ export const createExperiment: ExperimentHandler = async (request, response) => 
 };
 
 type ExperimentParams = ProjectParams & { experimentId: string };
+const pendingUploadRetentionMs = 24 * 60 * 60 * 1000;
 
 /**
  * Delete an empty experiment from the authorized project. Any project member may delete one, like creating it.
- * An experiment that still groups files is refused with 409, because only each file's uploader may delete it.
- * Rows left as DELETING tombstones by file deletion no longer count as files; they are detached first.
+ * Available files and recent uploads block deletion. Abandoned uploads become detached DELETING tombstones.
  */
 export const deleteExperiment: RequestHandler<
   ExperimentParams,
@@ -119,27 +119,56 @@ export const deleteExperiment: RequestHandler<
       `;
       if (rows.length === 0) return { status: 404, error: "Experiment not found." } as const;
 
-      const files = await tx.resource.count({
-        where: { experimentId, projectId, status: { not: "DELETING" } },
+      // Give uploads time to finish or retry after their presigned URL expires. Lock expired rows
+      // first so confirmation cannot publish them while deletion proceeds. The next statement
+      // reads a fresh snapshot and sees any confirmation that committed while the lock waited.
+      const expiredBefore = new Date(Date.now() - pendingUploadRetentionMs);
+      const expiredUploads = await tx.$queryRaw<{ objectKey: string }[]>`
+        SELECT "objectKey" FROM "Resource"
+        WHERE "experimentId" = ${experimentId} AND "projectId" = ${projectId}
+          AND "status" = 'PENDING' AND "createdAt" < ${expiredBefore}
+        ORDER BY "id" FOR UPDATE
+      `;
+      const blocker = await tx.resource.findFirst({
+        where: {
+          experimentId,
+          projectId,
+          OR: [
+            { status: "AVAILABLE" },
+            { status: "PENDING", createdAt: { gte: expiredBefore } },
+          ],
+        },
+        select: { id: true },
       });
-      if (files > 0) {
+      if (blocker) {
         return {
           status: 409,
-          error: "This experiment still has files. Delete them before deleting the experiment.",
+          error: "This experiment still has files or pending uploads. Delete the files or wait for the uploads to finish or expire.",
         } as const;
       }
 
+      // Only expired uploads and existing tombstones remain attached. Detach both before deleting the experiment.
       await tx.resource.updateMany({
-        where: { experimentId, projectId, status: "DELETING" },
-        data: { experimentId: null },
+        where: { experimentId, projectId },
+        data: { status: "DELETING", experimentId: null },
       });
       await tx.experiment.delete({ where: { id: experimentId } });
-      return { status: 204 } as const;
-    });
+      return { status: 204, expiredUploads } as const;
+    }, { isolationLevel: "ReadCommitted" });
 
     if (result.status !== 204) {
       response.status(result.status).json({ error: result.error });
       return;
+    }
+
+    // The committed tombstones keep the object keys available for cleanup retries after the experiment is gone.
+    for (const { objectKey } of result.expiredUploads) {
+      try {
+        const { deleteResourceObjects } = await import("./storage.js");
+        await deleteResourceObjects(objectKey);
+      } catch (error) {
+        console.error("Failed to clean up expired upload", { objectKey, error });
+      }
     }
     response.status(204).end();
   } catch (error) {

@@ -1305,6 +1305,10 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         );
       const experimentExists = async (id) =>
         (await db.query('SELECT 1 FROM "Experiment" WHERE id = $1', [id])).rows.length === 1;
+      const expireUpload = (id) => db.query(
+        'UPDATE "Resource" SET "createdAt" = $2 WHERE id = $1',
+        [id, new Date(Date.now() - 25 * 60 * 60 * 1000)],
+      );
 
       await suite.test("deleting an experiment requires login and membership", async () => {
         await insertExperiment("experiment-delete-auth");
@@ -1366,6 +1370,47 @@ test("resource list API", { timeout: 120_000 }, async (t) => {
         assert.deepEqual(rows[0], { status: "DELETING", experimentId: null });
 
         await db.query('DELETE FROM "Resource" WHERE id = $1', ["resource-delete-tombstone"]);
+      });
+
+      await suite.test("deletes an experiment with an abandoned upload and keeps a cleanup record", async () => {
+        const experimentId = "experiment-delete-expired";
+        const resourceId = "resource-delete-expired";
+        const storageOrigin = "http://127.0.0.1:19090";
+        const storageEnv = {
+          S3_REGION: "us-east-1", S3_ENDPOINT: storageOrigin, S3_BUCKET: "labsync-test",
+          S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+        };
+        const previous = Object.fromEntries(Object.keys(storageEnv).map((key) => [key, process.env[key]]));
+        await insertExperiment(experimentId);
+        await insertResource(resourceId, projectA, experimentId, "Abandoned upload", "DATA", "PENDING", null);
+        await expireUpload(resourceId);
+
+        try {
+          Object.assign(process.env, storageEnv);
+          const cleanup = nock(storageOrigin)
+            .delete(`/labsync-test/staging/${resourceId}`).query(true).reply(204)
+            .delete(`/labsync-test/${resourceId}`).query(true).reply(204);
+
+          assert.equal((await deleteExperiment(member.cookie, experimentId)).status, 204);
+          assert.equal(await experimentExists(experimentId), false);
+          assert.ok(cleanup.isDone());
+          const { rows } = await db.query(
+            'SELECT status, "experimentId", "objectKey" FROM "Resource" WHERE id = $1', [resourceId],
+          );
+          assert.deepEqual(rows[0], { status: "DELETING", experimentId: null, objectKey: resourceId });
+
+          const confirmation = await fetch(`${origin}/api/projects/${projectA}/resources/${resourceId}/complete`, {
+            method: "POST", headers: { cookie: member.cookie }, signal: AbortSignal.timeout(10_000),
+          });
+          assert.equal(confirmation.status, 409);
+        } finally {
+          nock.cleanAll();
+          for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+          }
+          await db.query('DELETE FROM "Resource" WHERE id = $1', [resourceId]);
+        }
       });
     });
 

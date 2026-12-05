@@ -136,6 +136,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
     const options = { signal: controller.signal, cache: "no-store" } as const;
 
     async function loadData() {
+      let needsUnfilteredRead = false;
       if (!refreshing) setLoading(true);
       setError("");
       setRefreshFailed(false);
@@ -167,12 +168,22 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
         const resourcesData = await resourcesResponse.json() as { resources: Resource[] };
 
         if (!controller.signal.aborted) {
-          loadedResourcePath.current = resourcePath;
-          // A list read started before a confirmed create may omit the new experiment.
+          // A read started before a confirmed write may contain an older experiment list.
           if (experimentsData && experimentReadRevision === experimentWriteRevision.current) {
+            const nextExperiments = experimentsData.experiments;
             loadedExperimentsVisit.current = visit;
-            setExperiments(experimentsData.experiments);
+            setExperiments(nextExperiments);
+            setUploadExperiment((current) => nextExperiments.some(({ id }) => id === current) ? current : "");
+
+            if (selectedExperiment && !nextExperiments.some(({ id }) => id === selectedExperiment)) {
+              // These rows were fetched for the deleted experiment. Changing the selection starts an unfiltered read.
+              needsUnfilteredRead = true;
+              setResources([]);
+              setSelectedExperiment("");
+              return;
+            }
           }
+          loadedResourcePath.current = resourcePath;
           setResources(resourcesData.resources);
           setHasLoaded(true);
         }
@@ -189,7 +200,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       } finally {
         if (!controller.signal.aborted) {
           initialReadFinished.current = true;
-          setLoading(false);
+          setLoading(needsUnfilteredRead);
         }
       }
     }
@@ -293,6 +304,11 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
       });
 
       await throwIfProjectAccessLost(projectId, initResponse);
+      if (initResponse.status === 404 && uploadExperiment) {
+        // Refresh the choices and keep the selected file so the user can retry with a valid destination.
+        setVisit((current) => current + 1);
+        throw new Error("That experiment is no longer available. Choose an experiment or upload without one.");
+      }
       if (!initResponse.ok) {
         throw new Error("Could not initialize the upload.");
       }
@@ -462,7 +478,7 @@ function ResourceView({ projectId, visible }: { projectId: string; visible: bool
 
   function openUpload() {
     // Preselect the experiment being viewed; "All resources" starts with No experiment.
-    if (!uploadInFlight.current) setUploadExperiment(selectedExperiment);
+    if (!uploadInFlight.current) setUploadExperiment(selected?.id ?? "");
     setUploadError("");
     uploadDialogRef.current?.showModal();
   }
