@@ -45,6 +45,7 @@ function attendanceInRange(segments: readonly OverlapSegment[], inviteeIds: read
   for (let index = low; index < segments.length && cursor < end && available.length > 0; index++) {
     const segment = segments[index];
     if (segment.startsAt.getTime() > cursor) break;
+    // Index all members available in this segment so later candidate starts can reuse the same Set.
     let present = membersBySegment?.get(segment);
     if (!present) {
       present = new Set(segment.availableUserIds);
@@ -88,7 +89,8 @@ export function rankMeetingCandidates({ segments, inviteeIds, durationMinutes, r
   const invitees = [...new Set(inviteeIds)].sort();
   const durationInMilliseconds = durationMinutes * 60 * 1000;
   const candidates: MeetingCandidate[] = [];
-  // Starts can overlap the same segment. Build its membership set once for this ranking.
+  // Candidate starts in this call share one overlap snapshot and one cache keyed by segment identity.
+  // Keeping it here gives each later ranking a fresh cache for its own availability snapshot.
   const membersBySegment = new Map<OverlapSegment, ReadonlySet<string>>();
 
   // Step in absolute time. Toronto offsets are whole hours, so steps from local midnight stay on :00 and :30,
