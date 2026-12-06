@@ -339,7 +339,7 @@ The summary below reflects the final implementation and Git history.
 - **Lihang Xu** established the frontend and backend foundation, PostgreSQL and Prisma setup, project membership, experiment and resource APIs, S3 signed transfers, recoverable publication and deletion, storage-policy scripts, and resource integration tests.
 - **Zhuoxin Liu** implemented the weekly availability editor, half-hour grid interaction and validation, connected meeting suggestions to the calendar, addressed calendar review feedback, and redesigned the full-width weekly calendar interface.
 - **Chengxi Xiong** implemented full-duration overlap and candidate ranking, the detailed results experience, login and return navigation, shared project navigation, project-access recovery, and final ranking and resource usability fixes.
-- **Jinxi Hu** implemented proposed-meeting and authenticated SSE integration, reconnect and missed-update recovery, resource live updates, state-preserving refresh behavior, UI integration fixes, and final cross-feature review and merge work.
+- **Jinxi Hu** implemented proposed-meeting and authenticated SSE integration, reconnect and missed-update recovery, resource live updates, state-preserving refresh behavior, UI integration fixes, and final cross-feature review and merge work. Additional contributions included account sign-up, project creation, and joining projects with invite codes.
 
 All members reviewed integration changes, tested the end-to-end workflow, resolved merge conflicts, prepared presentation material, and helped stabilize the final branch.
 
