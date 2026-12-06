@@ -6,10 +6,10 @@ LabSync is a project-based web application that combines laboratory resource man
 
 | Team member | Student number | Email | GitHub |
 | --- | --- | --- | --- |
-| Lihang Xu | 1007883337 | **TBD** | [@lihangxu2025-jpg](https://github.com/lihangxu2025-jpg) |
-| Zhuoxin Liu | **TBD** | **TBD** | [@Aries-bot-xin](https://github.com/Aries-bot-xin) |
-| Chengxi Xiong | **TBD** | **TBD** | [@JWX0824](https://github.com/JWX0824) |
-| Jinxi Hu | **TBD** | **TBD** | [@RavenHu001](https://github.com/RavenHu001) |
+| Lihang Xu | 1007883337 | xulihang.xu@mail.utoronto.ca | [@lihangxu2025-jpg](https://github.com/lihangxu2025-jpg) |
+| Zhuoxin Liu | 1013922490 | zhuoxin.liu@mail.utoronto.ca | [@Aries-bot-xin](https://github.com/Aries-bot-xin) |
+| Chengxi Xiong | 1013879554 | chengxi.xiong@mail.utoronto.ca | [@JWX0824](https://github.com/JWX0824) |
+| Jinxi Hu | 1013561405 | jinxi.hu@mail.utoronto.ca | [@RavenHu001](https://github.com/RavenHu001) |
 
 ## Motivation
 
