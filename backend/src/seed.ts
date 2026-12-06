@@ -11,6 +11,8 @@ try {
       name: "LabSync Demo Project",
       description: "A sample laboratory project for verifying the local setup.",
     },
+    // The upgrade test seeds the demo project before the invite code column exists.
+    select: { slug: true },
   });
 
   console.log(`Seed project available at slug ${project.slug}.`);

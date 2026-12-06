@@ -1,21 +1,9 @@
 import { Router, json, type ErrorRequestHandler } from "express";
-import { authBaseURL } from "../auth.js";
-import { requireProjectMember, type ProjectHandler } from "../project-access.js";
+import { requireFrontendOrigin, requireProjectMember, type ProjectHandler } from "../project-access.js";
 import { parseCandidateQuery } from "./candidates.js";
 import { parseCalendarEventId, publishAvailabilityChange, publishMeetingChange, subscribeToCalendar } from "./events.js";
 import { cancelMeetingSlot, createMeetingSlot, readCalendar, readMeetingCandidates, replaceAvailability } from "./service.js";
 import { CalendarInputError, parseAvailability, parseCalendarWeek, parseTimeInterval } from "./time.js";
-
-/**
- * Accept cookie-authenticated writes from the configured frontend origin.
- */
-const requireCalendarOrigin: ProjectHandler = (request, response, next) => {
-  if (request.get("Origin") !== new URL(authBaseURL).origin) {
-    response.status(403).json({ error: "A trusted request origin is required." });
-    return;
-  }
-  next();
-};
 
 /**
  * Validate and replace availability for the project member identified by the server.
@@ -138,7 +126,7 @@ export const calendarRouter = Router();
 calendarRouter.get("/:projectId/events", requireProjectMember, subscribeToCalendar);
 calendarRouter.get("/:projectId/calendar", requireProjectMember, getCalendar);
 calendarRouter.get("/:projectId/calendar/candidates", requireProjectMember, getCandidates);
-calendarRouter.put("/:projectId/calendar/availability", requireProjectMember, requireCalendarOrigin, json(), putAvailability);
-calendarRouter.post("/:projectId/calendar/meetings", requireProjectMember, requireCalendarOrigin, json(), postMeeting);
-calendarRouter.delete("/:projectId/calendar/meetings/:meetingId", requireProjectMember, requireCalendarOrigin, deleteMeeting);
+calendarRouter.put("/:projectId/calendar/availability", requireProjectMember, requireFrontendOrigin, json(), putAvailability);
+calendarRouter.post("/:projectId/calendar/meetings", requireProjectMember, requireFrontendOrigin, json(), postMeeting);
+calendarRouter.delete("/:projectId/calendar/meetings/:meetingId", requireProjectMember, requireFrontendOrigin, deleteMeeting);
 calendarRouter.use(handleCalendarError);

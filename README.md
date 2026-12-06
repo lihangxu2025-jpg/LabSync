@@ -91,6 +91,7 @@ The proposal identified CourseHub as a source of reusable UI and application pat
 ### Authentication and project access (Advanced Feature 1)
 
 - Email and password sign-up, sign-in, session display, and sign-out.
+- List your projects, create one, or join with an invite code shared by a member.
 - Project membership checks on every protected route.
 - Clear `401`, `403`, validation, loading, retry, and empty-state feedback.
 - Return-to-page navigation that preserves the selected week and meeting filters after sign-in.
@@ -128,9 +129,9 @@ The proposal identified CourseHub as a source of reusable UI and application pat
 ### 1. Sign in and open a project
 
 1. Open `http://localhost:3000`.
-2. Select **Sign in** and use an existing LabSync account. Local account creation is described in the development guide.
-3. Open the seeded **LabSync Demo Project**.
-4. Choose **Manage Resources** or **Weekly Calendar**. The project header also switches between **Resources** and **Calendar**.
+2. Select **Sign in** and use an existing LabSync account, or select **Create an account** to register and sign in.
+3. Under **My projects**, select **Create project** or **Join project**. To invite a teammate, open **Invite** in the project header and select **Copy code**.
+4. Open **Resources** or **Calendar** from the project card or the project header.
 
 ### 2. Manage experiments and files
 
@@ -210,35 +211,13 @@ Open `http://localhost:3000`. Express listens on `http://127.0.0.1:4000` by defa
 
 ### Create local demo accounts and memberships
 
-The seed creates a project without inventing user passwords. With both servers running, create each local account through Better Auth's sign-up API.
+With both servers running, open LabSync in two independent browser profiles and register one account in each. Use distinct email addresses such as `member-a@example.com` and `member-b@example.com`.
 
-```sh
-curl -X POST http://localhost:3000/api/auth/sign-up/email \
-  -H "Origin: http://localhost:3000" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Demo Member","email":"member@example.com","password":"labsync-demo-password"}'
-```
+1. In the first profile, select **Create project** under **My projects** and enter a name. The creator becomes the first member, and the project opens to **Resources**.
+2. Select **Invite** and copy the invite code. In the second profile, select **Join project**, paste the code, and select **Join**.
+3. Open **Calendar** or **Resources** in either profile. The shared project now appears under **My projects** for both accounts.
 
-In Windows PowerShell, use `curl.exe` and place the same command on one line.
-
-Then add that user to the demo project from PostgreSQL.
-
-```sh
-docker compose exec db psql -U labsync -d labsync
-```
-
-Replace the email in this SQL statement.
-
-```sql
-INSERT INTO "ProjectMember" ("projectId", "userId")
-SELECT p."id", u."id"
-FROM "Project" p
-JOIN "user" u ON u."email" = 'member@example.com'
-WHERE p."slug" = 'labsync-demo'
-ON CONFLICT DO NOTHING;
-```
-
-Repeat this step for each demo account. Independent browser profiles can then demonstrate multi-user availability and live updates.
+Both browsers must connect to the same LabSync instance. You can run the entire walkthrough on one computer with a regular window and a private window.
 
 ### Environment variables
 
@@ -300,7 +279,7 @@ The backend test suite creates and drops isolated databases. It covers migration
 
 The [CI run for the final application revision](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47479297924) passed the frontend production build and repository test command. The [subsequent documentation revision](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47687906550) also passed CI. To reproduce the main user flows manually, use two accounts in separate browser profiles:
 
-1. Sign in, open the demo project, and submit overlapping availability as both members. Refresh the page to check persistence, then compare the 30-, 60-, and 90-minute results.
+1. [Create and join a project](#create-local-demo-accounts-and-memberships), then submit overlapping availability as both members. Refresh the page to check persistence, then compare the 30-, 60-, and 90-minute results.
 2. Propose a meeting in one browser and check that it appears in the other without refreshing. Cancel it as the proposer and verify that the other account cannot cancel a meeting it does not own.
 3. Create an experiment and upload a small test file. Filter the list, download the file, compare its contents with the original, and confirm the second browser sees the change. Delete it as its uploader, and verify that it no longer appears in either browser.
 4. Check a signed-out request and a request from a registered non-member: protected endpoints should reject them. If a cloud storage operation fails, check that incomplete files are not visible as available resources.
@@ -313,12 +292,16 @@ docker compose stop db
 
 ## API Documentation
 
-All project routes require a Better Auth session and current project membership. Calendar writes also require the trusted frontend origin.
+Project APIs require a Better Auth session. Project-specific reads and writes also require current project membership. Project creation, joining, and calendar writes require the trusted frontend origin.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `*` | `/api/auth/*` | Better Auth sign-up, sign-in, session, and sign-out |
-| `GET` | `/api/demo/project` | Read the seeded project shown on the homepage |
+| `GET` | `/api/demo/project` | Read the seeded project's public metadata |
+| `GET` | `/api/projects` | List projects the signed-in user belongs to |
+| `POST` | `/api/projects` | Create a project from `name` and optional `description`, and add the creator |
+| `POST` | `/api/projects/join` | Join a project with `inviteCode` |
+| `GET` | `/api/projects/:projectId` | Read the project details and invite code as a member |
 | `GET` | `/api/projects/:projectId/members` | List current project members |
 | `GET` | `/api/projects/:projectId/events` | Open the authenticated SSE stream |
 | `GET` | `/api/projects/:projectId/experiments` | List experiments |
@@ -370,7 +353,7 @@ The largest challenge was integrating independently developed resource and sched
 
 Duration-aware scheduling required more than detecting interval overlap. Each candidate must cover the complete requested length for every counted attendee. File storage introduced a different consistency problem because database transactions cannot include S3 operations. Staging keys, row locks, idempotent confirmation, persistent deletion tombstones, and scheduled cleanup made failures retryable without exposing incomplete files.
 
-LabSync now brings shared laboratory files and meeting coordination into one workflow. Future work could add project creation, invitations, calendar export, recurring meetings, confirmed-meeting records, and resource attachments on meeting details.
+LabSync now brings shared laboratory files and meeting coordination into one workflow. Future work could add calendar export, recurring meetings, confirmed-meeting records, and resource attachments on meeting details.
 
 ## Video Demo
 

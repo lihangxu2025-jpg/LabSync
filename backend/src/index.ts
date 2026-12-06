@@ -5,7 +5,8 @@ import { calendarRouter } from "./calendar/routes.js";
 import { prisma } from "./db.js";
 import { createExperiment, deleteExperiment, listExperiments } from "./experiments.js";
 import { DEMO_PROJECT_SLUG } from "./demo-project.js";
-import { listProjectMembers, requireProjectMember } from "./project-access.js";
+import { listProjectMembers, requireFrontendOrigin, requireProjectMember } from "./project-access.js";
+import { createProject, getProject, joinProject, listMyProjects } from "./projects.js";
 import { completeResourceUpload, deleteResource, downloadResource, initializeResourceUpload, listResources } from "./resources.js";
 
 // Configure Express after the database module has loaded environment values.
@@ -33,6 +34,12 @@ app.use("/api/projects", (_request, response, next) => {
 // Parse JSON for project APIs after Better Auth handles its own requests.
 const parseProjectJson = express.json({ limit: "64kb" });
 
+// Listing, creating and joining use the session. Project details also require membership.
+app.get("/api/projects", listMyProjects);
+app.post("/api/projects", requireFrontendOrigin, parseProjectJson, createProject);
+app.post("/api/projects/join", requireFrontendOrigin, parseProjectJson, joinProject);
+app.get("/api/projects/:projectId", requireProjectMember, getProject);
+
 // Authorize project membership before querying the member list.
 app.get("/api/projects/:projectId/members", requireProjectMember, listProjectMembers);
 app.get("/api/projects/:projectId/experiments", requireProjectMember, listExperiments);
@@ -48,7 +55,7 @@ app.delete("/api/projects/:projectId/resources/:resourceId", requireProjectMembe
 app.use("/api/projects", calendarRouter);
 
 /**
- * Read the seeded project for the frontend connectivity check.
+ * Read public metadata for the seeded project used in setup and integration checks.
  * Return 404 for a missing seed and 503 when the database query fails.
  */
 app.get("/api/demo/project", async (_request, response) => {

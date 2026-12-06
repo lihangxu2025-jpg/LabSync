@@ -20,6 +20,7 @@ const loopback = "127.0.0.1";
 const initialMigration = "20261110000000_create_project";
 const calendarFoundationMigration = "20261114000000_add_calendar_foundation";
 const meetingCancellationMigration = "20261122000000_add_meeting_cancellation";
+const projectInviteMigration = "20261206000000_add_project_invite_code";
 
 /**
  * Release test resources in reverse order, even when one cleanup fails.
@@ -182,6 +183,7 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
       assert.ok(applied.includes(initialMigration));
       assert.ok(applied.includes(calendarFoundationMigration));
       assert.ok(applied.includes(meetingCancellationMigration));
+      assert.ok(applied.includes(projectInviteMigration));
     });
 
     await t.test("upgrades the scaffold and protects project data", async (upgrade) => {
@@ -212,9 +214,13 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
         `, [project.id]);
 
         await prismaCommand(databaseUrl, "migrate", "deploy");
+        const { rows: [upgradedProject] } = await db.query('SELECT * FROM "Project" WHERE "slug" = $1', [project.slug]);
+        const { inviteCode, ...existingFields } = upgradedProject;
+        assert.match(inviteCode, /^[0-9a-f-]{36}$/);
+        assert.deepEqual(existingFields, project);
         await prismaCommand(databaseUrl, "migrate", "deploy");
         const { rows } = await db.query('SELECT * FROM "Project" WHERE "slug" = $1', [project.slug]);
-        assert.deepEqual(rows, [project]);
+        assert.deepEqual(rows, [upgradedProject]);
         const { rows: existingMeetings } = await db.query('SELECT * FROM "MeetingSlot" WHERE id = $1', [legacyMeeting.id]);
         assert.deepEqual(existingMeetings, [{ ...legacyMeeting, cancelledAt: null }]);
       });
@@ -237,6 +243,60 @@ test("calendar backend foundation", { timeout: 120_000 }, async (t) => {
       await db.query(`INSERT INTO "ProjectMember" ("projectId", "userId") VALUES ($1,$3),($1,$4),($2,$3),($2,$5)`, [
         groupA, groupB, a.userId, b.userId, c.userId,
       ]);
+
+      await upgrade.test("lists, creates and joins projects through independent sessions", async () => {
+        function request(path, cookie, body, requestOrigin = origin) {
+          const headers = new Headers(cookie ? { cookie } : {});
+          if (body) {
+            headers.set("Origin", requestOrigin);
+            headers.set("Content-Type", "application/json");
+          }
+          return fetch(`${origin}/api/projects${path}`, {
+            method: body ? "POST" : "GET",
+            headers,
+            body: body ? JSON.stringify(body) : undefined,
+            signal: AbortSignal.timeout(10_000),
+          });
+        }
+
+        assert.equal((await request("", undefined)).status, 401);
+        assert.equal((await request("", undefined, { name: "Closed" })).status, 401);
+        assert.equal((await request("", a.cookie, { name: "Wrong origin" }, "http://example.test")).status, 403);
+        assert.equal((await request("", a.cookie, { name: " " })).status, 400);
+
+        const created = await request("", a.cookie, { name: " Demo from the UI ", description: " A shared lab " });
+        assert.equal(created.status, 201);
+        const { project: createdProject } = await created.json();
+        const { id } = createdProject;
+        assert.deepEqual(createdProject, { id, name: "Demo from the UI", description: "A shared lab" });
+        await assertMembers(origin, id, a.cookie, 200, [{ userId: a.userId, name: "A" }]);
+        await assertMembers(origin, id, b.cookie, 403);
+
+        const beforeJoin = await request("", b.cookie);
+        assert.equal(beforeJoin.status, 200);
+        assert.equal(beforeJoin.headers.get("cache-control"), "no-store");
+        assert.equal((await beforeJoin.json()).projects.some((project) => project.id === id), false);
+        assert.equal((await request(`/${id}`, b.cookie)).status, 403);
+
+        const detail = await request(`/${id}`, a.cookie);
+        assert.equal(detail.status, 200);
+        const { project: { inviteCode } } = await detail.json();
+        assert.match(inviteCode, /^[0-9a-f-]{36}$/);
+        assert.equal((await request("/join", b.cookie, { inviteCode: "wrong" })).status, 400);
+        assert.equal((await request("/join", b.cookie, { inviteCode: "00000000-0000-4000-8000-000000000000" })).status, 404);
+        const joins = await Promise.all([
+          request("/join", b.cookie, { inviteCode }),
+          request("/join", b.cookie, { inviteCode: ` ${inviteCode.toUpperCase()} ` }),
+        ]);
+        for (const joined of joins) {
+          assert.equal(joined.status, 200);
+          assert.deepEqual(await joined.json(), { project: createdProject });
+        }
+        const afterJoin = await request("", b.cookie);
+        assert.equal(afterJoin.status, 200);
+        assert.deepEqual((await afterJoin.json()).projects.find((project) => project.id === id), createdProject);
+        await assertMembers(origin, id, b.cookie, 200, [{ userId: a.userId, name: "A" }, { userId: b.userId, name: "B" }]);
+      });
 
       await upgrade.test("validates Cookie sessions and isolates member lists through Next.js", async () => {
         const signedIn = await authenticate(origin, "sign-in", { email: "a@example.test", password });
