@@ -1,6 +1,16 @@
 # AI Interaction Record — LabSync
 
+[Final report](README.md) · [AI assistance and verification](README.md#ai-assistance--verification) · [Engineering documentation](docs/README.md)
+
 The following three examples come from Lihang Xu's ChatGPT conversations during the development of LabSync in November 2026. The quoted prompts retain their original Chinese wording, with an English translation for readability. Longer AI responses are summarized. Repository links provide evidence of the resulting implementation, review and tests. These examples focus on integration and resource management, rather than trying to cover every team member's use of AI.
+
+## Session index
+
+| Session | Main topic |
+| --- | --- |
+| [1](#session-1--integrating-the-shared-backend-before-resource-development) | Shared backend integration |
+| [2](#session-2--checking-whether-the-resource-review-fixes-were-complete) | Review and storage verification |
+| [3](#session-3--handling-late-s3-copies-mime-types-and-bucket-versioning) | Storage failure recovery |
 
 ## Session 1 — Integrating the shared backend before resource development
 
@@ -74,3 +84,5 @@ The AI proposed retaining a DELETING database record so cleanup could still find
 ## Closing Note
 
 The main lesson from these interactions was that a plausible implementation and a passing test suite are not sufficient evidence for every integration assumption. In particular, database transactions, external storage operations and cloud permissions have different failure modes. We used review comments and targeted regression tests to challenge the initial suggestions before merging the resource work. AI also assisted with organizing this record; the original prompts and linked technical evidence are retained to make the distinction clear.
+
+[Return to the final report](README.md)

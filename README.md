@@ -1,6 +1,34 @@
 # LabSync
 
+**Laboratory resource management & weekly meeting coordination** · ECE1724 Advanced Web Development · Group 6
+
+[Run locally](#development-guide) · [User guide](#user-guide) · [Architecture](#technical-stack-and-architecture) · [API reference](#api-documentation) · [Demo video](#video-demo)
+
+[![CI](https://github.com/lihangxu2025-jpg/LabSync/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lihangxu2025-jpg/LabSync/actions/workflows/ci.yml)
+
 LabSync is a project-based web application that combines laboratory resource management with weekly meeting coordination. Project members can organize experiment files, submit availability on a half-hour grid, compare duration-aware meeting options, and keep every open client up to date.
+
+## Reviewer quick links
+
+| To review | Start here |
+| --- | --- |
+| Final report and team details | [Team information](#team-information) · [Motivation](#motivation) · [Objectives](#objectives) |
+| Working features and advanced requirements | [Features](#features) · [Authentication](#authentication-and-project-access-advanced-feature-1) · [Real-time updates](#real-time-updates-advanced-feature-2) |
+| Run and test the project | [Setup](#first-time-setup) · [Demo accounts](#create-local-demo-accounts-and-memberships) · [Storage configuration](#object-storage-setup) · [Build and test](#build-and-test) |
+| Technical implementation | [Architecture](#technical-stack-and-architecture) · [API reference](#api-documentation) · [Engineering and source map](docs/README.md) |
+| Verification and contributions | [AI interaction record](ai-session.md) · [Individual contributions](#individual-contributions) · [Latest verified CI run](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47687906550) |
+| Deployment and demonstration | [Deployment](#deployment-information) · [Video demo](#video-demo) |
+
+## LabSync at a glance
+
+| Workflow | What members can do |
+| --- | --- |
+| Shared resources | Organize experiments and upload, filter, download or delete files |
+| Weekly availability | Mark half-hour slots, save responses and compare teammates' availability |
+| Meeting coordination | Rank 30-, 60- or 90-minute options by full-duration attendance, then propose or cancel a meeting |
+| Live collaboration | Receive authorized updates across open browser sessions |
+
+**Evaluation environment:** Local Next.js and Express servers with Docker PostgreSQL. Resource file transfers additionally require a configured S3-compatible bucket. See [storage setup](#object-storage-setup) for the current verification requirements.
 
 ## Team Information
 
@@ -95,6 +123,8 @@ The proposal identified CourseHub as a source of reusable UI and application pat
 
 ## User Guide
 
+[Sign in](#1-sign-in-and-open-a-project) → [Manage files](#2-manage-experiments-and-files) → [Submit availability](#3-submit-weekly-availability) → [Find a meeting](#4-find-and-propose-a-meeting)
+
 ### 1. Sign in and open a project
 
 1. Open `http://localhost:3000`.
@@ -130,6 +160,8 @@ The saved availability is displayed on the weekly grid. See the [calendar implem
 6. Open **Meetings** to review it. The proposer can cancel it.
 
 ## Development Guide
+
+[Prerequisites](#prerequisites) · [First-time setup](#first-time-setup) · [Demo accounts](#create-local-demo-accounts-and-memberships) · [Environment variables](#environment-variables) · [Object storage](#object-storage-setup) · [Build and test](#build-and-test)
 
 ### Prerequisites
 
@@ -266,7 +298,7 @@ If PostgreSQL uses a non-default host port, keep `LABSYNC_DB_PORT` set or supply
 
 The backend test suite creates and drops isolated databases. It covers migrations, authentication, permissions, calendar persistence, candidate ranking, SSE behavior, resource publication, storage failure recovery, and concurrent file operations. The frontend suite covers navigation, project-access loss, candidate-state recovery, calendar events, and retry behavior. GitHub Actions runs the frontend production build and the full test command for every pull request and push to `main`.
 
-The [CI run for the final application revision](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47479297924) passed the frontend production build and repository test command. To reproduce the main user flows manually, use two accounts in separate browser profiles:
+The [CI run for the final application revision](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47479297924) passed the frontend production build and repository test command. The [subsequent documentation revision](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47687906550) also passed CI. To reproduce the main user flows manually, use two accounts in separate browser profiles:
 
 1. Sign in, open the demo project, and submit overlapping availability as both members. Refresh the page to check persistence, then compare the 30-, 60-, and 90-minute results.
 2. Propose a meeting in one browser and check that it appears in the other without refreshing. Cancel it as the proposer and verify that the other account cannot cancel a meeting it does not own.
@@ -303,7 +335,7 @@ All project routes require a Better Auth session and current project membership.
 | `POST` | `/api/projects/:projectId/calendar/meetings` | Save a proposed meeting |
 | `DELETE` | `/api/projects/:projectId/calendar/meetings/:meetingId` | Cancel a meeting proposed by the current user |
 
-More implementation detail is available in [`docs/README.md`](docs/README.md), including calendar contracts, candidate ranking, overlap calculation, resource publication, and storage recovery.
+For request contracts, implementation files and regression tests, see the [engineering and source map](docs/README.md).
 
 ## Deployment Information
 
@@ -339,3 +371,5 @@ LabSync now provides an integrated workflow for shared laboratory files and meet
 ## Video Demo
 
 **Video link pending.**
+
+[Back to reviewer quick links](#reviewer-quick-links)
