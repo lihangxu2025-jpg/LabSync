@@ -1,79 +1,76 @@
-# AI-Assisted Development Record
+# AI Interaction Record — LabSync
 
-These four development examples are based on the team's handoff notes, merged pull requests, code changes and recorded verification. Original prompt transcripts are not available in the repository. The prompts below are reconstructed summaries, not copied chat messages; the response summaries describe the suggestions as recorded in the handoff. The linked PRs support the implementation and verification details.
+The following three examples come from Lihang Xu's ChatGPT conversations during the development of LabSync in November 2026. The quoted prompts retain their original Chinese wording, with an English translation for readability. Longer AI responses are summarized. Repository links provide evidence of the resulting implementation, review and tests. These examples focus on integration and resource management, rather than trying to cover every team member's use of AI.
 
-## 1. Integrated weekly availability calendar
+## Session 1 — Integrating the shared backend before resource development
 
-**Repository evidence:** [PR #11 — Add integrated weekly availability calendar](https://github.com/lihangxu2025-jpg/LabSync/pull/11), followed by [PR #16 — Redesign weekly calendar UI](https://github.com/lihangxu2025-jpg/LabSync/pull/16)
+**Date:** November 18, 2026  
+**Evidence:** [PR #1 — Calendar Backend Foundation](https://github.com/lihangxu2025-jpg/LabSync/pull/1), [PR #4 — Experiment and Resource Management](https://github.com/lihangxu2025-jpg/LabSync/pull/4)
 
-### Prompt (reconstructed summary, not verbatim)
+### Prompt
 
-Implement a responsive weekly calendar where a project member can select and save 30-minute availability, filter visible members, request 30, 60, or 90-minute suggestions, highlight ranked suggestions on the grid, and open the detailed results page. Reuse the existing calendar API and preserve the selected week.
+> 我应该先弄我自己的还是合并他的
 
-### AI Response (summary)
+English translation: Should I work on my own part first or merge his changes?
 
-The AI proposed a React availability editor and timeline that would translate grid interaction into intervals, load the project roster and weekly calendar, save the current user's submission, and request ranked candidates using the current duration and member selection. It also proposed separate visual states for the user's availability, teammate overlap, suggestions, loading, errors, and saved results.
+The question concerned Jinxi's backend foundation PR and Lihang's resource management work. Both modules needed the same database and authentication infrastructure.
 
-### What Your Team Did With It
+### AI Response
 
-- Used the editor/timeline design to connect half-hour availability, member filters and candidate results to the existing calendar API.
-- The initial layout needed revision after review. PR #16 reorganized the 24-hour grid, sticky headings and controls without replacing the data flow.
-- PR #11 reports a successful frontend build and browser checks for saving, filtering, all three durations and candidate highlighting. PR #16 additionally records narrow-screen checks and persistence when switching weeks.
-
-## 2. Full-duration candidate ranking and performance
-
-**Repository evidence:** [PR #6 — Rank weekly meeting candidates by full-duration attendance](https://github.com/lihangxu2025-jpg/LabSync/pull/6) and AI branch [PR #28 — Reuse overlap membership sets during candidate ranking](https://github.com/lihangxu2025-jpg/LabSync/pull/28)
-
-### Prompt (reconstructed summary, not verbatim)
-
-Find meeting starts within one week for selected invitees and 30, 60, or 90-minute durations. Count a member only when their saved availability covers the entire meeting. Rank full-attendance results first, then higher attendance, then earlier start time. Reduce repeated membership work without changing any returned candidate or attendance list.
-
-### AI Response (summary)
-
-The AI suggested calculating candidates from normalized overlap segments and returning both available and unavailable members for every result. For the later optimization, it suggested a cache local to one ranking call. Each visited overlap segment builds its member `Set` once, and later candidate starts reuse it. A new ranking call creates a fresh cache so data cannot leak between requests.
+The AI recommended merging the foundation PR first, updating the resource development branch from the shared code, and then implementing resource management. This would avoid developing another set of user and project membership models independently.
 
 ### What Your Team Did With It
 
-- Adopted full-duration attendance rather than counting a member who could attend only part of a meeting. The later cache reused membership sets within one ranking call, not across requests.
-- PR #6 reports 26 PostgreSQL-backed tests and a fixed-seed comparison across 19,200 meeting windows. PR #28 compares the full optimized result, including available and unavailable lists, against the raw-interval reference.
-- PR #28 reports 100 backend and 43 frontend tests passing at that revision. Its benchmark kept the output identical and reduced median ranking time from 1.847 ms to 0.775 ms for the stated workload; this is a ranking-only result, not a whole-application speedup.
+- We used the shared Better Auth session and project membership model for resource APIs instead of creating a separate authentication mechanism. This made the calendar and resource modules use the same project access rules.
+- We did not rely on the suggested merge order alone. The foundation PR documented six passing integration tests, including migration of the existing database, session handling, project isolation and database constraints. We also checked that signed-out requests returned 401 and authenticated nonmembers received 403.
+- PR #4 subsequently added experiment and resource models, signed file transfers and uploader-only permissions. Its recorded checks included 52 backend tests, a frontend production build and a browser upload/download/delete workflow using local S3-compatible storage.
 
-## 3. Experiment and resource management
+## Session 2 — Checking whether the resource review fixes were complete
 
-**Repository evidence:** [PR #4 — Add Experiment and Resource Management](https://github.com/lihangxu2025-jpg/LabSync/pull/4) and [`docs/public/resource-management-handoff.md`](docs/public/resource-management-handoff.md)
+**Date:** November 26, 2026  
+**Evidence:** [PR #4 discussion and review](https://github.com/lihangxu2025-jpg/LabSync/pull/4), [resource management and storage guide](docs/public/resource-management-handoff.md)
 
-### Prompt (reconstructed summary, not verbatim)
+### Prompt
 
-Add project-scoped experiments and a shared resource library. Store metadata in PostgreSQL, keep file bytes in S3-compatible private storage, use signed URLs for direct browser transfer, enforce project membership and uploader-only actions, and provide create, filter, upload, download, and delete controls.
+> 你再仔细检查一下 是否三个comment都解决了
 
-### AI Response (summary)
+English translation: Please check carefully again whether all three comments have been resolved.
 
-The AI proposed Prisma `Experiment` and `Resource` models, Express REST endpoints, a three-step upload flow, and a React management page. The upload flow creates a pending database record and a signed staging URL, uploads from the browser, then asks the server to verify and publish the object. Downloads receive short-lived signed URLs after a new permission check.
+This was a follow-up during the review of the resource management PR, after changes had already been made in response to review feedback.
 
-### What Your Team Did With It
+### AI Response
 
-- Kept the project-scoped metadata, signed browser transfers and server-side authorization. PR #4 reports 52 backend tests, a frontend build, CI and browser upload/download/delete checks using local S3-compatible storage.
-- The initial design did not cover all cross-system failure cases. Review led to separate staging and permanent keys, verification of publication, and durable DELETING tombstones. A late S3 copy can outlive a timed-out database transaction, so the tombstone must remain available for cleanup.
-- The revised handoff guide describes failure recovery, row locking, idempotent retry, MIME checks, bucket permissions and staging lifecycle. The final CI passed; the actual production bucket policy and lifecycle are a separate deployment check.
-
-## 4. Proposed meetings and SSE updates
-
-**Repository evidence:** [PR #15 — Add meeting scheduling, cancellation, and live calendar updates](https://github.com/lihangxu2025-jpg/LabSync/pull/15)
-
-### Prompt (reconstructed summary, not verbatim)
-
-Let project members propose meeting times from the weekly grid or a suggested result. Show proposals to all members, allow only the proposer to cancel, and update other open clients without reloading. Preserve unsaved calendar drafts and recover changes missed during a disconnect.
-
-### AI Response (summary)
-
-The AI suggested keeping writes in REST and using an authenticated SSE stream for one-way change notifications. The server publishes `calendar.changed` only after a create or first cancellation commits. On an event or reconnect, clients refetch the authoritative calendar while preserving local drafts and filters. Cancellation records `cancelledAt` so repeated requests remain safe and cancelled cross-week meetings disappear from both affected weeks.
+The AI reported that all three areas had been modified, but it did not consider them equally complete. One higher-priority fix was still partial, the recovery-related fix was largely addressed, and the S3 ListBucket permission requirement had been documented but not verified on the deployment bucket. It distinguished changes in the source code from successful verification in an actual storage environment.
 
 ### What Your Team Did With It
 
-- Used SSE for one-way notifications while keeping mutations in REST. The server emits events after committed changes; clients fetch current state rather than treating events as the authoritative record.
-- A notification may be missed during a disconnect, so clients also refetch on reconnect. Cancellation is persisted and repeated requests must not generate duplicate change notifications.
-- PR #15 reports 37 backend tests and a successful production build. Two Chrome sessions verified proposal and cancellation updates without refreshing, and the reported browser checks included reconnect recovery and owner-only cancellation.
+- We treated the review as unfinished instead of assuming that a green CI result meant every storage issue had been resolved. The resource workflow was revised and reviewed again.
+- We separated temporary upload keys from published object keys. Publication recovery checks the stored object's identity, and a missing destination is distinguished from access denial. The tests cover recovery after a failed database update and explicitly check that an S3 access-denied response is not treated as a missing object.
+- We added a storage-policy verification script and documented the required bucket permissions, including ListBucket. The script must be run with the actual application identity against the selected bucket. Mocked storage tests and CI do not establish that the real bucket has been configured correctly.
 
-## Verification scope
+## Session 3 — Handling late S3 copies, MIME types and bucket versioning
 
-The linked PRs are the evidence for the reported development checks. The [final application CI](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47479297924) also passed the frontend build and repository test command. These results do not replace a real cloud-storage configuration check. The original prompts should be substituted when team members can retrieve their chat transcripts.
+**Date:** November 26, 2026  
+**Evidence:** [PR #4](https://github.com/lihangxu2025-jpg/LabSync/pull/4), [resource regression tests](backend/test/resources.test.mjs), [storage implementation](backend/src/storage.ts)
+
+### Prompt
+
+> 能帮我解决这三个问题吗
+
+English translation: Can you help me resolve these three issues?
+
+The prompt followed screenshots of a new round of PR review feedback: an S3 copy could finish after the database transaction timed out, publication could lose the file's MIME type, and deleting an object in a versioned bucket could leave older versions behind.
+
+### AI Response
+
+The AI proposed retaining a DELETING database record so cleanup could still find a late-arriving object, preserving the original Content-Type during publication, and rejecting buckets with enabled or suspended versioning. It also suggested regression tests for delayed storage operations and MIME preservation.
+
+### What Your Team Did With It
+
+- The earlier design relied too heavily on the database transaction and immediate object deletion. PostgreSQL cannot undo an S3 copy that finishes after the transaction releases its lock. We retained the hidden DELETING record and added a retryable cleanup command. The regression test delays the simulated S3 copy by 17 seconds to exercise this failure path.
+- We checked MIME preservation with a text/csv upload test and made the bucket-versioning restriction explicit. The policy and lifecycle scripts reject enabled or suspended versioning. A private bucket that has never been versioned is a deployment prerequisite, not a condition the application can prove from CI alone.
+- We kept the cleanup operation idempotent and documented the need for repeated cleanup and staging expiration. The [final application CI](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47479297924) passed the frontend build and repository test command. Actual cloud bucket permissions and lifecycle configuration still require separate verification.
+
+## Closing Note
+
+The main lesson from these interactions was that a plausible implementation and a passing test suite are not sufficient evidence for every integration assumption. In particular, database transactions, external storage operations and cloud permissions have different failure modes. We used review comments and targeted regression tests to challenge the initial suggestions before merging the resource work. AI also assisted with organizing this record; the original prompts and linked technical evidence are retained to make the distinction clear.
