@@ -1,6 +1,6 @@
 import { fromNodeHeaders } from "better-auth/node";
-import type { RequestHandler } from "express";
-import { auth } from "./auth.js";
+import type { Request, RequestHandler, Response } from "express";
+import { auth, authBaseURL } from "./auth.js";
 import { prisma } from "./db.js";
 
 // Downstream handlers receive verified project and user IDs through Express locals.
@@ -16,18 +16,15 @@ export function findProjectMembership(projectId: string, userId: string) {
   });
 }
 
-/**
- * Authenticate the request and require membership in the project named in its path.
- * Return 503 when auth is unavailable, 401 for an invalid session, or 403 for a nonmember.
- */
-export const requireProjectMember: ProjectHandler = async (request, response, next) => {
-  // Prevent caches from storing membership-dependent responses.
+/** Share session validation between project entry points and routes that also require membership. */
+export async function requireSessionUserId(request: Pick<Request, "headers">, response: Response): Promise<string | null> {
+  // Prevent caches from storing account-specific project responses.
   response.setHeader("Cache-Control", "no-store");
 
   // Stop before reading a session when Better Auth is unconfigured.
   if (!auth) {
     response.status(503).json({ error: "Authentication is not configured." });
-    return;
+    return null;
   }
 
   // Pass the browser's headers to Better Auth for session validation.
@@ -39,12 +36,28 @@ export const requireProjectMember: ProjectHandler = async (request, response, ne
   for (const cookie of headers.getSetCookie()) response.append("Set-Cookie", cookie);
   if (!session) {
     response.status(401).json({ error: "A valid session is required." });
+    return null;
+  }
+
+  return session.user.id;
+}
+
+/** Accept cookie-authenticated writes from the configured frontend origin. */
+export const requireFrontendOrigin: RequestHandler = (request, response, next) => {
+  if (request.get("Origin") !== new URL(authBaseURL).origin) {
+    response.status(403).json({ error: "A trusted request origin is required." });
     return;
   }
+  next();
+};
+
+/** Authenticate the request and require membership in the project named in its path. */
+export const requireProjectMember: ProjectHandler = async (request, response, next) => {
+  const userId = await requireSessionUserId(request, response);
+  if (!userId) return;
 
   // Resolve membership by the URL project ID and the authenticated user's ID.
   const { projectId } = request.params;
-  const userId = session.user.id;
   const membership = await findProjectMembership(projectId, userId);
 
   if (!membership) {

@@ -6,7 +6,7 @@ import LoginForm from "./login-form";
 export const metadata: Metadata = { title: "Sign in · LabSync" };
 
 /**
- * Sign-in page. ?next= names the in-site page to return to after signing in; invalid values return home.
+ * Sign-in and registration share one validated return path. Invalid destinations fall back to home.
  */
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   const { next } = await searchParams;
@@ -15,8 +15,6 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   return (
     <main className="mx-auto max-w-md px-6 py-12 sm:py-20">
       <Link href="/" className="text-sm text-slate-600 hover:underline">Back to home</Link>
-      <h1 className="mt-6 text-3xl font-semibold tracking-tight">Sign in to LabSync</h1>
-      <p className="mt-2 text-slate-600">Use the email and password for your LabSync account.</p>
       <LoginForm returnTo={returnTo} />
     </main>
   );
