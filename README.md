@@ -19,7 +19,7 @@ LabSync places these tasks in one project workspace. It keeps files grouped by e
 
 ## Objectives
 
-The project was designed to meet five goals.
+We set five goals for the project.
 
 - Provide one clear entry point for project resources and scheduling.
 - Store resource metadata, membership, availability, and meetings in a relational database.
@@ -54,7 +54,7 @@ flowchart TB
 
 We use the course's Option B (separate frontend and backend). The frontend and backend are separate npm workspaces. Next.js rewrites same-origin `/api` requests to Express, so the browser can use secure session cookies without calling the API from a second origin. Express remains the authority for reads and writes. PostgreSQL stores application data and S3 stores file bytes.
 
-Calendar timestamps are exchanged in UTC. The current interface displays a Monday-to-Sunday week in `America/Toronto`, including daylight-saving transitions. SSE is used because changes already travel to the server through REST and clients only need one-way notifications. After an event or reconnect, the client reads the authoritative state again through REST.
+Calendar timestamps are exchanged in UTC. The current interface displays a Monday-to-Sunday week in `America/Toronto`, including daylight-saving transitions. SSE is used because changes already travel to the server through REST and clients only need one-way notifications. After an event or reconnect, the client reads the current state from the server again through REST.
 
 The proposal identified CourseHub as a source of reusable UI and application patterns. In the final repository, the shared [`Card` and `CardContent` components](frontend/src/components/ui/card.tsx) are explicitly adapted from its shadcn/ui Card. The weekly availability model, full-duration candidate ranking, proposed meetings and their live synchronization form the new laboratory scheduling workflow. We use proposed meetings rather than the multi-week poll and confirmed-meeting model originally described in the proposal.
 
@@ -311,11 +311,11 @@ The final project is configured for reproducible local evaluation. It does not i
 
 ## AI Assistance & Verification
 
-The team used AI assistance to explore design alternatives, identify edge cases, review implementation plans, and diagnose integration failures. Representative topics included full-duration interval matching, SSE compared with WebSocket, authorization return paths, calendar refresh recovery, and safe S3 publication and deletion.
+We used AI to talk through design questions during development. The example in [`ai-session.md`](ai-session.md) is from the meeting results page: after an SSE notification triggers a new request, what should happen if that request fails, and how to stop a late response for an earlier week from replacing the current one.
 
-One limitation appeared in the initial resource publication and deletion design. A PostgreSQL transaction cannot roll back a completed S3 operation, and an outstanding signed PUT can remain usable after the application has moved on. The resource design was revised to use separate staging and permanent keys, retryable publication, row locks and retained deletion records. This prevents a failed confirmation from exposing incomplete files and gives later cleanup a durable record of what must be removed. The [resource PR](https://github.com/lihangxu2025-jpg/LabSync/pull/4) and [handoff guide](docs/public/resource-management-handoff.md) explain the changes and their tests.
+We kept the AI's main idea of treating a first load and a background refresh differently. Its answer only covered temporary failures, so we added our own handling for invalid filters and lost access, and matched each response to the week, meeting length and invitees instead of the week alone. These cases are covered by the frontend tests in [`candidate-view.test.mts`](frontend/test/candidate-view.test.mts).
 
-We reviewed suggestions against the project requirements and checked the implementation using PR reviews, production builds, PostgreSQL integration tests and multi-user browser checks. The specific interactions, their available evidence and the limitations of the retained chat records are described in [`ai-session.md`](ai-session.md). AI also assisted with the organization and editing of these final documents.
+We reviewed suggestions against the project requirements and checked the implementation using PR reviews, production builds, PostgreSQL integration tests and multi-user browser checks.
 
 ## Individual Contributions
 
@@ -330,11 +330,11 @@ All members reviewed integration changes, tested the end-to-end workflow, resolv
 
 ## Lessons Learned and Concluding Remarks
 
-The largest challenge was integrating independently developed resource and scheduling modules without losing state, permissions, or visual consistency. A shared project layout and same-origin API boundary made the two workflows feel like one application. The project also showed that real-time notifications need recovery logic. An SSE message can be missed, so every connection and reconnect must refetch authoritative REST data.
+The largest challenge was integrating independently developed resource and scheduling modules without losing state, permissions, or visual consistency. A shared project layout and a same-origin API let the two workflows work as one application. The project also showed that real-time notifications need recovery logic. An SSE message can be missed, so every connection and reconnect must read the current data from the REST API again.
 
 Duration-aware scheduling required more than detecting interval overlap. Each candidate must cover the complete requested length for every counted attendee. File storage introduced a different consistency problem because database transactions cannot include S3 operations. Staging keys, row locks, idempotent confirmation, persistent deletion tombstones, and scheduled cleanup made failures retryable without exposing incomplete files.
 
-LabSync now provides an integrated workflow for shared laboratory files and meeting coordination. Future work could add project creation, invitations, calendar export, recurring meetings, confirmed-meeting records, and resource attachments on meeting details.
+LabSync now brings shared laboratory files and meeting coordination into one workflow. Future work could add project creation, invitations, calendar export, recurring meetings, confirmed-meeting records, and resource attachments on meeting details.
 
 ## Video Demo
 
