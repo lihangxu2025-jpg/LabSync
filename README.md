@@ -326,13 +326,9 @@ The final project is configured for reproducible local evaluation. It does not i
 
 ## AI Assistance & Verification
 
-We recorded three examples of using AI to work through design questions during development. [AI interaction record](ai-session.md)
+We used AI to talk through design questions during development. The example in [`ai-session.md`](ai-session.md) is from the meeting results page: after an SSE notification triggers a new request, what should happen if that request fails, and how to stop a late response for an earlier week from replacing the current one.
 
-On the meeting results page, we used the AI's suggestion to handle a failed first load differently from a failed background refresh triggered by SSE. We added handling for invalid filters and lost access and checked that each response matched the current week, meeting length and invitees. [Frontend regression tests](frontend/test/candidate-view.test.mts)
-
-For resource cleanup, we kept a `DELETING` record so we could still find an S3 object if a slow copy finished after deletion. We tested this by delaying the copy and retrying the delete. [Backend regression test](backend/test/resources.test.mjs#L1164)
-
-In the weekly calendar, we turn selected half-hour cells into time ranges on save and restore the selections when that week opens again. The API integration test covers merging ranges, replacing saved selections and submitting an empty week. [Availability integration test](backend/test/support/calendar-availability.mjs#L63)
+We kept the AI's main idea of treating a first load and a background refresh differently. Its answer only covered temporary failures, so we added our own handling for invalid filters and lost access, and matched each response to the week, meeting length and invitees instead of the week alone. These cases are covered by the frontend tests in [`candidate-view.test.mts`](frontend/test/candidate-view.test.mts).
 
 We reviewed suggestions against the project requirements and checked the implementation using PR reviews, production builds, PostgreSQL integration tests and multi-user browser checks.
 
