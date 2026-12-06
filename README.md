@@ -1,29 +1,170 @@
 # LabSync
 
-A full-stack laboratory management platform for ECE1724.
+LabSync is a project-based web application that combines laboratory resource management with weekly meeting coordination. Project members can organize experiment files, submit availability on a half-hour grid, compare duration-aware meeting options, and keep every open client up to date.
 
-See the [project documentation](docs/README.md) for the proposal, technology stack, and backend implementation notes.
+## Team Information
 
-## Run the Development Scaffold
+| Team member | Student number | Email | GitHub |
+| --- | --- | --- | --- |
+| Lihang Xu | 1007883337 | **TBD** | [@lihangxu2025-jpg](https://github.com/lihangxu2025-jpg) |
+| Zhuoxin Liu | **TBD** | **TBD** | [@Aries-bot-xin](https://github.com/Aries-bot-xin) |
+| Chengxi Xiong | **TBD** | **TBD** | [@JWX0824](https://github.com/JWX0824) |
+| Jinxi Hu | **TBD** | **TBD** | [@RavenHu001](https://github.com/RavenHu001) |
 
-Use Node.js 22.12 or later in the 22 series, or Node.js 24, with npm. The repository contains a Next.js frontend in `frontend/` and an Express API in `backend/`.
+## Motivation
 
-Start the PostgreSQL container from the repository root. If port 5432 is in use, set `LABSYNC_DB_PORT=55432` in the root `.env` before starting the container.
+Laboratory teams commonly keep experiment files in shared drives while arranging meetings in chats or separate scheduling tools. Members must switch between systems, availability responses become difficult to track, and a short overlap can be mistaken for enough time to hold a longer meeting.
+
+LabSync places these tasks in one project workspace. It keeps files grouped by experiment, records each member's weekly availability, finds options that cover the full requested meeting length, and shows who can attend each option.
+
+## Objectives
+
+The project was designed to meet five goals.
+
+- Provide one clear entry point for project resources and scheduling.
+- Store resource metadata, membership, availability, and meetings in a relational database.
+- Transfer file contents through private S3-compatible object storage using short-lived signed URLs.
+- Protect project data with session authentication, membership checks, and action-level authorization.
+- Keep calendar and resource views current across clients through authenticated Server-Sent Events.
+
+## Technical Stack and Architecture
+
+| Layer | Technology | Purpose |
+| --- | --- | --- |
+| Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS, shared shadcn/ui-derived Card components | Responsive pages, routing, state management, and reusable UI elements |
+| Backend | Node.js, Express 5, TypeScript | REST APIs, input validation, authorization, scheduling logic, and SSE streams |
+| Database | PostgreSQL 18, Prisma 7 | Relational data, versioned migrations, constraints, and transactions |
+| Authentication | Better Auth | Email and password sign-in with cookie-based sessions |
+| File storage | AWS S3 or DigitalOcean Spaces | Private object storage with five-minute signed upload and download URLs |
+| Testing and CI | Node test runner, GitHub Actions, Docker Compose | Frontend tests, backend integration tests, builds, and reproducible PostgreSQL setup |
+
+```mermaid
+flowchart TB
+    Browser["Next.js and React client"]
+    API["Express REST API"]
+    DB[(PostgreSQL)]
+    Storage[(S3-compatible storage)]
+
+    Browser -->|REST through /api| API
+    API -->|SSE notifications| Browser
+    API --> DB
+    Browser -->|Signed file transfer| Storage
+    API -->|Authorize and sign URLs| Storage
+```
+
+We use the course's Option B (separate frontend and backend). The frontend and backend are separate npm workspaces. Next.js rewrites same-origin `/api` requests to Express, so the browser can use secure session cookies without calling the API from a second origin. Express remains the authority for reads and writes. PostgreSQL stores application data and S3 stores file bytes.
+
+Calendar timestamps are exchanged in UTC. The current interface displays a Monday-to-Sunday week in `America/Toronto`, including daylight-saving transitions. SSE is used because changes already travel to the server through REST and clients only need one-way notifications. After an event or reconnect, the client reads the authoritative state again through REST.
+
+The proposal identified CourseHub as a source of reusable UI and application patterns. In the final repository, the shared [`Card` and `CardContent` components](frontend/src/components/ui/card.tsx) are explicitly adapted from its shadcn/ui Card. The weekly availability model, full-duration candidate ranking, proposed meetings and their live synchronization form the new laboratory scheduling workflow. We use proposed meetings rather than the multi-week poll and confirmed-meeting model originally described in the proposal.
+
+## Features
+
+### Authentication and project access (Advanced Feature 1)
+
+- Email and password sign-up, sign-in, session display, and sign-out.
+- Project membership checks on every protected route.
+- Clear `401`, `403`, validation, loading, retry, and empty-state feedback.
+- Return-to-page navigation that preserves the selected week and meeting filters after sign-in.
+
+### Resource management
+
+- Create experiments and delete experiments that no longer contain active files.
+- Upload a file directly to private object storage and publish it only after server verification.
+- Filter resources by experiment or resource type.
+- Download through a fresh five-minute signed URL.
+- Allow only the original uploader to delete a file.
+- Recover interrupted publication and deletion with `PENDING`, `AVAILABLE`, and persistent `DELETING` states.
+
+### Weekly scheduling
+
+- Select availability on a full 24-hour, seven-day, half-hour grid.
+- Save an explicit response even when no time is available.
+- View selected teammates and their submission status.
+- Find 30, 60, or 90-minute candidates for the whole group or a custom invitee set.
+- Rank full-attendance options first, followed by attendance count and earliest start time.
+- Show which members are available, unavailable, or have not replied.
+- Propose a meeting on the shared calendar and allow only its proposer to cancel it.
+
+### Real-time updates (Advanced Feature 2)
+
+- Notify open calendar views when availability or proposed meetings change.
+- Notify resource views when experiments or files change.
+- Reconnect and refetch after missed events, network recovery, or a temporary read failure.
+- Preserve the last valid view during a failed background refresh.
+
+## User Guide
+
+### 1. Sign in and open a project
+
+1. Open `http://localhost:3000`.
+2. Select **Sign in** and use an existing LabSync account. Local account creation is described in the development guide.
+3. Open the seeded **LabSync Demo Project**.
+4. Choose **Manage Resources** or **Weekly Calendar**. The project header also switches between **Resources** and **Calendar**.
+
+### 2. Manage experiments and files
+
+1. Open **Resources**.
+2. Select **New experiment** and enter a name and optional description.
+3. Select **Upload**, choose a file, enter its title and type, and optionally assign an experiment.
+4. Use the experiment list and type filter to narrow the file table.
+5. Select **Download** to request a temporary link.
+6. Select **Delete** to remove a file you uploaded. Delete an experiment after its active files have been removed.
+
+### 3. Submit weekly availability
+
+1. Open **Calendar** and choose a week.
+2. Click or drag across half-hour cells. Selected cells are shown as your availability.
+3. Select **Save availability**. Use **Clear all** to submit that no time is available.
+4. Open **Members** to choose whose saved availability is displayed.
+
+The saved availability is displayed on the weekly grid. See the [calendar implementation guide](docs/public/calendar-availability.md) for its API and data model.
+
+### 4. Find and propose a meeting
+
+1. Select **Find time** or open the meeting results page.
+2. Choose a 30, 60, or 90-minute meeting length and select invitees.
+3. Review the ranked suggestions and attendance explanation.
+4. Preview a suggestion or select a time directly on the calendar.
+5. Save the proposed meeting. It appears on every member's calendar after the live update.
+6. Open **Meetings** to review it. The proposer can cancel it.
+
+## Development Guide
+
+### Prerequisites
+
+- Node.js `22.12+` in the Node 22 series, or Node.js 24
+- npm
+- Docker with Docker Compose
+- An S3-compatible private bucket for file upload and download features
+
+The repository is an npm workspace with `frontend/` and `backend/` packages.
+
+### First-time setup
+
+If port `5432` is already in use, create a root `.env` file before starting PostgreSQL.
+
+```dotenv
+LABSYNC_DB_PORT=55432
+```
+
+Then run the following commands from the repository root.
 
 ```sh
 docker compose up -d --wait db
-```
-
-For first-time setup, install dependencies and run the initialization command.
-
-```sh
 npm ci
 npm run setup
 ```
 
-Setup creates missing environment files, generates Prisma Client, applies migrations, and seeds the demo project. A new `backend/.env` uses `LABSYNC_DB_PORT` when configured. If you change the Compose port after setup, update the port in the existing `backend/.env` as well. To use your own PostgreSQL instance, create a dedicated `labsync` database and configure `DATABASE_URL` in `backend/.env` before running setup.
+`npm run setup` creates missing local environment files, generates Prisma Client, applies all versioned migrations, and seeds `LabSync Demo Project`. Re-running it is safe. If you change `LABSYNC_DB_PORT` after the first setup, also update the port in the existing `backend/.env` database URL.
 
-Start the API and frontend in separate terminals.
+Generate a local authentication secret and place it in `backend/.env` as `BETTER_AUTH_SECRET`.
+
+```sh
+node -p "require('node:crypto').randomBytes(32).toString('base64url')"
+```
+
+Start the two application workspaces in separate terminals.
 
 ```sh
 npm run dev:backend
@@ -33,22 +174,168 @@ npm run dev:backend
 npm run dev:frontend
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The page requests `/api/demo/project`, which Next.js forwards to Express. Express reads the seeded `labsync-demo` project from PostgreSQL, and the page displays **LabSync Demo Project**. To inspect the JSON response directly, open the [Express endpoint](http://127.0.0.1:4000/api/demo/project).
+Open `http://localhost:3000`. Express listens on `http://127.0.0.1:4000` by default.
 
-For daily development, start PostgreSQL and run the two application commands in separate terminals. Run `npm run db:migrate` when new migrations are available. Run `npm run build` to build both workspaces. If the API port changes, update `BACKEND_URL` in `frontend/.env.local` before running the frontend.
+### Create local demo accounts and memberships
 
-Press `Ctrl+C` in each application terminal to stop its server. Stop the database separately with `docker compose stop db` to retain its data for the next run.
+The seed creates a project without inventing user passwords. With both servers running, create each local account through Better Auth's sign-up API.
 
-### Project Member API
+```sh
+curl -X POST http://localhost:3000/api/auth/sign-up/email \
+  -H "Origin: http://localhost:3000" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Demo Member","email":"member@example.com","password":"labsync-demo-password"}'
+```
 
-To enable session authentication, generate a local secret with `node -p "require('node:crypto').randomBytes(32).toString('base64url')"` and set it as `BETTER_AUTH_SECRET` in `backend/.env`. `BETTER_AUTH_URL` defaults to `http://localhost:3000`. Set it to the browser-facing origin if you use a different host or port. Apply the migrations before starting the API.
+In Windows PowerShell, use `curl.exe` and place the same command on one line.
 
-The same-origin `/api/auth/sign-up/email` and `/api/auth/sign-in/email` endpoints issue a session cookie. `GET /api/projects/:projectId/members` requires that cookie and a matching `ProjectMember` record. For local testing, add membership records in the development database for the registered test users.
+Then add that user to the demo project from PostgreSQL.
 
-### Backend Integration Tests
+```sh
+docker compose exec db psql -U labsync -d labsync
+```
 
-Start PostgreSQL with `docker compose up -d --wait db`, install dependencies with `npm ci`, and run `npm test` from the repository root. The suite builds the backend and starts Express and Next.js on temporary loopback ports.
+Replace the email in this SQL statement.
 
-The suite connects to the Compose instance's `postgres` maintenance database using `LABSYNC_DB_PORT` from the command environment or the root `.env`, defaulting to port 5432. To override the connection, set `TEST_DATABASE_URL` to a maintenance database URL for a role with `CREATEDB` permission. The suite creates and drops its own databases for the fresh install and upgrade scenarios.
+```sql
+INSERT INTO "ProjectMember" ("projectId", "userId")
+SELECT p."id", u."id"
+FROM "Project" p
+JOIN "user" u ON u."email" = 'member@example.com'
+WHERE p."slug" = 'labsync-demo'
+ON CONFLICT DO NOTHING;
+```
 
-The tests cover migrations, same-origin session cookies, project member authorization, and the database constraints for availability and proposed meeting times. [Calendar backend foundation](docs/public/calendar-backend-foundation.md)
+Repeat this step for each demo account. Independent browser profiles can then demonstrate multi-user availability and live updates.
+
+### Environment variables
+
+Copy values from `backend/.env.example` and `frontend/.env.example`. Do not commit local `.env` files or credentials.
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection used by Express and Prisma |
+| `PORT` | Express port, default `4000` |
+| `BETTER_AUTH_URL` | Browser-facing frontend origin, default `http://localhost:3000` |
+| `BETTER_AUTH_SECRET` | Locally generated session secret |
+| `S3_REGION` | Object storage region |
+| `S3_ENDPOINT` | Custom endpoint for services such as DigitalOcean Spaces |
+| `S3_BUCKET` | Private bucket name |
+| `S3_ACCESS_KEY_ID` | Application storage access key |
+| `S3_SECRET_ACCESS_KEY` | Application storage secret |
+| `BACKEND_URL` | Express origin used by Next.js rewrites |
+| `LABSYNC_DB_PORT` | Optional host port for the Compose PostgreSQL service |
+| `TEST_DATABASE_URL` | Optional PostgreSQL maintenance URL used by integration tests |
+
+### Object storage setup
+
+Use a private bucket that has never had versioning enabled. Set the `S3_*` variables in `backend/.env` before starting the API. For AWS S3, leave `S3_ENDPOINT` empty; for a compatible provider, supply its service endpoint. The application identity needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for `projects/` and `staging/projects/`, plus `s3:ListBucket` and `s3:GetBucketVersioning` on the bucket. A missing object must return 404, not an ambiguous access-denied response.
+
+In the bucket's CORS settings, allow the actual frontend origin (normally `http://localhost:3000`), PUT and GET requests and the headers required by the signed requests (including `Content-Type`). Keep the bucket private; CORS does not grant storage access. See the [storage setup and recovery guide](docs/public/resource-management-handoff.md) for the full policy and lifecycle requirements.
+
+Run the policy check with the actual application identity. Configure the staging lifecycle separately using an administrator identity with the required lifecycle permissions.
+
+```sh
+cd backend
+node scripts/verify-storage-policy.mjs
+node scripts/configure-staging-lifecycle.mjs --apply
+```
+
+The lifecycle command uses an administrator identity and expires `staging/` objects after one day. Do not grant the ordinary application identity administrator privileges just to run this command. Restore the restricted application credentials before running the API or cleanup job. These commands configure or verify the selected bucket; committing them does not configure a cloud service. The resource workflow was previously tested with local S3-compatible storage; the production bucket policy and lifecycle still need verification on the actual grading bucket.
+
+Run cleanup for retained deletion tombstones from a trusted scheduled job.
+
+```sh
+cd backend
+npm run build
+node scripts/retry-resource-cleanup.mjs --apply
+```
+
+Sensitive storage credentials must be provided separately for evaluation; they are not included in Git. Credential delivery status has not yet been confirmed.
+
+### Build and test
+
+With PostgreSQL running, execute the complete repository checks.
+
+```sh
+npm run build
+npm test
+```
+
+If PostgreSQL uses a non-default host port, keep `LABSYNC_DB_PORT` set or supply `TEST_DATABASE_URL` for the PostgreSQL maintenance database using a role with `CREATEDB` permission.
+
+The backend test suite creates and drops isolated databases. It covers migrations, authentication, permissions, calendar persistence, candidate ranking, SSE behavior, resource publication, storage failure recovery, and concurrent file operations. The frontend suite covers navigation, project-access loss, candidate-state recovery, calendar events, and retry behavior. GitHub Actions runs the frontend production build and the full test command for every pull request and push to `main`.
+
+The [CI run for the final application revision](https://github.com/lihangxu2025-jpg/LabSync/actions/runs/47479297924) passed the frontend production build and repository test command. To reproduce the main user flows manually, use two accounts in separate browser profiles:
+
+1. Sign in, open the demo project, and submit overlapping availability as both members. Refresh the page to check persistence, then compare the 30-, 60-, and 90-minute results.
+2. Propose a meeting in one browser and check that it appears in the other without refreshing. Cancel it as the proposer and verify that the other account cannot cancel a meeting it does not own.
+3. Create an experiment and upload a small test file. Filter the list, download the file, compare its contents with the original, and confirm the second browser sees the change. Delete it as its uploader, and verify that it no longer appears in either browser.
+4. Check a signed-out request and a request from a registered non-member: protected endpoints should reject them. If a cloud storage operation fails, check that incomplete files are not visible as available resources.
+
+Stop the servers with `Ctrl+C`. Retain PostgreSQL data for the next run with the following command.
+
+```sh
+docker compose stop db
+```
+
+## API Documentation
+
+All project routes require a Better Auth session and current project membership. Calendar writes also require the trusted frontend origin.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `*` | `/api/auth/*` | Better Auth sign-up, sign-in, session, and sign-out |
+| `GET` | `/api/demo/project` | Read the seeded project shown on the homepage |
+| `GET` | `/api/projects/:projectId/members` | List current project members |
+| `GET` | `/api/projects/:projectId/events` | Open the authenticated SSE stream |
+| `GET` | `/api/projects/:projectId/experiments` | List experiments |
+| `POST` | `/api/projects/:projectId/experiments` | Create an experiment |
+| `DELETE` | `/api/projects/:projectId/experiments/:experimentId` | Delete an eligible experiment |
+| `GET` | `/api/projects/:projectId/resources` | List resources with optional `experimentId` and `type` filters |
+| `POST` | `/api/projects/:projectId/resources/uploads` | Create a pending resource and signed upload URL |
+| `POST` | `/api/projects/:projectId/resources/:resourceId/complete` | Verify and publish an uploaded object |
+| `GET` | `/api/projects/:projectId/resources/:resourceId/download` | Create a signed download URL |
+| `DELETE` | `/api/projects/:projectId/resources/:resourceId` | Delete a resource owned by the current user |
+| `GET` | `/api/projects/:projectId/calendar?weekStart=YYYY-MM-DD` | Read one week's roster, availability, and meetings |
+| `PUT` | `/api/projects/:projectId/calendar/availability` | Replace the current member's weekly submission |
+| `GET` | `/api/projects/:projectId/calendar/candidates` | Rank meeting candidates by week, duration, and invitees |
+| `POST` | `/api/projects/:projectId/calendar/meetings` | Save a proposed meeting |
+| `DELETE` | `/api/projects/:projectId/calendar/meetings/:meetingId` | Cancel a meeting proposed by the current user |
+
+More implementation detail is available in [`docs/README.md`](docs/README.md), including calendar contracts, candidate ranking, overlap calculation, resource publication, and storage recovery.
+
+## Deployment Information
+
+The final project is configured for reproducible local evaluation. It does not include a public production deployment. PostgreSQL runs through Docker Compose, while file operations can connect to AWS S3 or DigitalOcean Spaces through the documented environment variables. A production deployment would also need HTTPS, a strong Better Auth secret, private database networking, the verified storage policy, the staging lifecycle rule, and a scheduled deletion-cleanup job.
+
+## AI Assistance & Verification
+
+The team used AI assistance to explore design alternatives, identify edge cases, review implementation plans, and diagnose integration failures. Representative topics included full-duration interval matching, SSE compared with WebSocket, authorization return paths, calendar refresh recovery, and safe S3 publication and deletion.
+
+One limitation appeared in the initial resource publication and deletion design. A PostgreSQL transaction cannot roll back a completed S3 operation, and an outstanding signed PUT can remain usable after the application has moved on. The resource design was revised to use separate staging and permanent keys, retryable publication, row locks and retained deletion records. This prevents a failed confirmation from exposing incomplete files and gives later cleanup a durable record of what must be removed. The [resource PR](https://github.com/lihangxu2025-jpg/LabSync/pull/4) and [handoff guide](docs/public/resource-management-handoff.md) explain the changes and their tests.
+
+We reviewed suggestions against the project requirements and checked the implementation using PR reviews, production builds, PostgreSQL integration tests and multi-user browser checks. The specific interactions, their available evidence and the limitations of the retained chat records are described in [`ai-session.md`](ai-session.md). AI also assisted with the organization and editing of these final documents.
+
+## Individual Contributions
+
+The summary below reflects the final implementation and Git history.
+
+- **Lihang Xu** established the frontend and backend foundation, PostgreSQL and Prisma setup, project membership, experiment and resource APIs, S3 signed transfers, recoverable publication and deletion, storage-policy scripts, and resource integration tests.
+- **Zhuoxin Liu** implemented the weekly availability editor, half-hour grid interaction and validation, connected meeting suggestions to the calendar, addressed calendar review feedback, and redesigned the full-width weekly calendar interface.
+- **Chengxi Xiong** implemented full-duration overlap and candidate ranking, the detailed results experience, login and return navigation, shared project navigation, project-access recovery, and final ranking and resource usability fixes.
+- **Jinxi Hu** implemented proposed-meeting and authenticated SSE integration, reconnect and missed-update recovery, resource live updates, state-preserving refresh behavior, UI integration fixes, and final cross-feature review and merge work.
+
+All members reviewed integration changes, tested the end-to-end workflow, resolved merge conflicts, prepared presentation material, and helped stabilize the final branch.
+
+## Lessons Learned and Concluding Remarks
+
+The largest challenge was integrating independently developed resource and scheduling modules without losing state, permissions, or visual consistency. A shared project layout and same-origin API boundary made the two workflows feel like one application. The project also showed that real-time notifications need recovery logic. An SSE message can be missed, so every connection and reconnect must refetch authoritative REST data.
+
+Duration-aware scheduling required more than detecting interval overlap. Each candidate must cover the complete requested length for every counted attendee. File storage introduced a different consistency problem because database transactions cannot include S3 operations. Staging keys, row locks, idempotent confirmation, persistent deletion tombstones, and scheduled cleanup made failures retryable without exposing incomplete files.
+
+LabSync now provides an integrated workflow for shared laboratory files and meeting coordination. Future work could add project creation, invitations, calendar export, recurring meetings, confirmed-meeting records, and resource attachments on meeting details.
+
+## Video Demo
+
+**Video link pending.**
