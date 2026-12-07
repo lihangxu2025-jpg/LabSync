@@ -153,7 +153,17 @@ Prior validation (before the latest S3 review fixes):
 - File upload, download, and deletion were tested using local S3-compatible object storage.
 - Object storage and database deletion were verified independently.
 
-Production cloud storage deployment and application of the bucket lifecycle rule have not yet been verified.
+Those results describe the earlier local-storage development stage.
+
+## Final cloud storage verification
+
+On December 6, 2026 (Toronto time), we configured a private AWS S3 bucket in `ca-central-1` for evaluation. Public access was blocked, versioning remained disabled, browser CORS was configured for the local frontend, and a one-day staging expiration rule was applied through AWS CLI. A dedicated IAM identity was granted only the required bucket and object permissions.
+
+- AWS CLI checks under the restricted identity passed for object upload, copy, MIME preservation, download and content comparison, deletion, missing-object 404, identity and versioning.
+- `node scripts/verify-storage-policy.mjs` passed against the actual bucket with the application credentials.
+- A fresh checkout at `7f8c1df` was initialized with PostgreSQL 18 in Docker; all six migrations and the seed completed successfully. A test user created a project and experiment, uploaded a 45-byte CSV, downloaded it, and removed it from the resource list. The downloaded file matched the original byte for byte using `cmp`.
+
+The test confirms the normal resource workflow against real cloud storage. It does not establish that every concurrency or failure-recovery case has been reproduced against AWS. The credentials package is distributed separately; see the [final report](../../README.md#object-storage-setup) for evaluation instructions.
 
 ## Team Handoff
 

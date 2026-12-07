@@ -252,7 +252,7 @@ node scripts/verify-storage-policy.mjs
 node scripts/configure-staging-lifecycle.mjs --apply
 ```
 
-The lifecycle command uses an administrator identity and expires `staging/` objects after one day. Do not grant the ordinary application identity administrator privileges just to run this command. Restore the restricted application credentials before running the API or cleanup job. These commands configure or verify the selected bucket; committing them does not configure a cloud service. The resource workflow was previously tested with local S3-compatible storage; the production bucket policy and lifecycle still need verification on the actual grading bucket.
+The lifecycle command uses an administrator identity and expires `staging/` objects after one day. Do not grant the ordinary application identity administrator privileges just to run this command. Restore the restricted application credentials before running the API or cleanup job. These commands configure or verify the selected bucket; committing them does not configure a cloud service. The grading bucket is a private AWS S3 bucket in Canada (Central), with public access blocked, versioning never enabled, browser CORS configured, and a one-day expiration rule for staging objects. These settings were applied through AWS CLI. A restricted IAM identity is used for application access.
 
 Run cleanup for retained deletion tombstones from a trusted scheduled job.
 
@@ -262,7 +262,21 @@ npm run build
 node scripts/retry-resource-cleanup.mjs --apply
 ```
 
-Sensitive storage credentials must be provided separately for evaluation; they are not included in Git. Credential delivery status has not yet been confirmed.
+**Credentials sent to TA.** The password-protected credentials archive and its password were sent separately on December 6, 2026 (Toronto time). Use the most recent credentials email from the team. Copy the supplied `S3_*` settings into `backend/.env`; no real credentials are included in this repository.
+
+### Cloud storage verification
+
+The final application was tested locally against the actual AWS S3 bucket on December 6, 2026 (Toronto time), using a dedicated IAM identity rather than administrator credentials.
+
+| Check | Result |
+| --- | --- |
+| AWS CLI storage checks | Passed: upload, copy to permanent key, MIME preservation, download integrity, deletion and missing-object 404 |
+| Application storage policy script | Passed: bucket versioning and missing-object 404 |
+| Clean PostgreSQL setup | Passed: six migrations and seed |
+| Browser resource workflow | Passed: project and experiment creation, CSV upload, download and removal from the resource list |
+| Download integrity | Passed: byte-for-byte comparison (`cmp`) with the original 45-byte CSV |
+
+These results cover the observed storage workflow, not every possible cloud failure scenario. See the [resource management guide](docs/public/resource-management-handoff.md#final-cloud-storage-verification) for details.
 
 ### Build and test
 
@@ -322,7 +336,7 @@ For request contracts, implementation files and regression tests, see the [engin
 
 ## Deployment Information
 
-The final project is configured for reproducible local evaluation. It does not include a public production deployment. PostgreSQL runs through Docker Compose, while file operations can connect to AWS S3 or DigitalOcean Spaces through the documented environment variables. A production deployment would also need HTTPS, a strong Better Auth secret, private database networking, the verified storage policy, the staging lifecycle rule, and a scheduled deletion-cleanup job.
+The final project is configured for reproducible local evaluation. It does not include a public production deployment. PostgreSQL runs through Docker Compose. File transfers for evaluation use the configured private AWS S3 bucket; other S3-compatible providers remain configurable through the documented environment variables. A production deployment would also need HTTPS, a strong Better Auth secret, private database networking, the verified storage policy, the staging lifecycle rule, and a scheduled deletion-cleanup job.
 
 ## AI Assistance & Verification
 
