@@ -189,7 +189,7 @@ npm ci
 npm run setup
 ```
 
-`npm run setup` creates missing local environment files, generates Prisma Client, applies all versioned migrations, and seeds `LabSync Demo Project`. Re-running it is safe. If you change `LABSYNC_DB_PORT` after the first setup, also update the port in the existing `backend/.env` database URL.
+`npm run setup` creates missing local environment files, generates Prisma Client, applies all versioned migrations, and seeds `LabSync Demo Project` for setup checks. You do not need to open it; the walkthrough below creates a new project. Re-running it is safe. If you change `LABSYNC_DB_PORT` after the first setup, also update the port in the existing `backend/.env` database URL.
 
 Generate a local authentication secret and place it in `backend/.env` as `BETTER_AUTH_SECRET`.
 
@@ -353,6 +353,4 @@ LabSync now brings shared laboratory files and meeting coordination into one wor
 
 ## Video Demo
 
-**Video link pending.**
-
-[Back to reviewer quick links](#reviewer-quick-links)
+https://drive.google.com/file/d/16ARLBJltvwHsImG_Mk5taJzxvvWEdWwZ/view?usp=drive_link
